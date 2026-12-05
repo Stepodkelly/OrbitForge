@@ -1,6 +1,5 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap");
 :root {
-  font-family: "DM Sans", system-ui, sans-serif;
+  font-family: system-ui, sans-serif;
   color: #eaf0fa;
   background: #080c17;
   font-synthesis: none;
@@ -66,7 +65,7 @@ p {
 h1,
 h2,
 h3 {
-  font-family: "Space Grotesk", system-ui, sans-serif;
+  font-family: system-ui, sans-serif;
   font-weight: 500;
 }
 h2 {
@@ -104,7 +103,7 @@ code,
   gap: 12px;
   color: var(--ink);
   text-decoration: none;
-  font-family: "Space Grotesk", sans-serif;
+  font-family: system-ui, sans-serif;
   font-weight: 700;
   letter-spacing: 2px;
   font-size: 19px;
@@ -1314,7 +1313,7 @@ dd {
   margin: 22px 0;
 }
 .summary-stat strong {
-  font: 35px "Space Grotesk";
+  font: 35px system-ui;
   display: block;
   color: var(--cyan);
 }
@@ -1461,7 +1460,7 @@ dd {
 }
 .metric-pair strong {
   display: block;
-  font: 35px "Space Grotesk";
+  font: 35px system-ui;
   color: var(--cyan);
 }
 .metric-pair small {

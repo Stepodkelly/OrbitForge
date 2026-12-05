@@ -603,7 +603,8 @@ def run_pipeline(
         stage(
             "release", "Apply measured candidate gate and fixture evidence limitation"
         )
-        candidate_better = brier_model < brier_base
+        # An epsilon avoids promoting numerical roundoff as an improvement.
+        candidate_better = brier_model < brier_base - 1e-6
         candidate_gate = "pass" if candidate_better else "fail"
         gates = [
             {

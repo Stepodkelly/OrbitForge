@@ -125,6 +125,19 @@ def test_csv_ingestion_and_bad_csv(tmp_path):
         assert plan.json()["mode"] == "user_dataset"
 
 
+def test_example_csv_and_timestamp_validation(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        sample = client.get("/api/v1/examples/classifier.csv")
+        assert sample.status_code == 200
+        assert len(sample.text.splitlines()) == 181
+        assert sample.text.startswith("signal,temperature,outcome")
+        invalid = client.post(
+            "/api/v1/plans", json=spec(issue_time="2026-01-20T00:00:00")
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"]["code"] == "validation_error"
+
+
 def test_unknown_run_and_failed_run_retry(tmp_path, monkeypatch):
     calls = {"n": 0}
 

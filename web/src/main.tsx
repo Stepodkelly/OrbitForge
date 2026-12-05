@@ -228,12 +228,14 @@ function App() {
   const recipe = recipes.find((r) => r.id === selected);
   useEffect(() => {
     Promise.all([
-      request<{ status: string }>("/health"),
+      request<{ status: string; worker: string }>("/health"),
       request<{ recipes: Recipe[] }>("/recipes"),
       request<{ runs: Run[] }>("/runs"),
     ])
       .then(([h, rr, rs]) => {
-        setHealth(h.status === "ok" ? "online" : "offline");
+        setHealth(
+          h.status === "ok" && h.worker === "running" ? "online" : "offline",
+        );
         setRecipes(rr.recipes);
         setRuns(rs.runs);
         const runId = new URLSearchParams(window.location.search).get("run");
@@ -1232,6 +1234,13 @@ function App() {
                     <div>
                       <b>Evidence CSV</b>
                       <small>Numeric features · max 2 MB and 5,000 rows</small>
+                      <a
+                        className="text-action"
+                        href="/api/v1/examples/classifier.csv"
+                        download
+                      >
+                        Download sample CSV (target: outcome) ↗
+                      </a>
                     </div>
                     <label className="button secondary">
                       {dataset ? `Replace ${dataset.name}` : "Choose CSV"}
@@ -1270,7 +1279,10 @@ function App() {
                           </select>
                         </label>
                         <div className="feature-checks">
-                          <span className="field-label">FEATURE COLUMNS</span>
+                          <span className="field-label">
+                            FEATURE COLUMNS · MAX 12 · FIRST SELECTED IS
+                            REQUIRED
+                          </span>
                           {dataset.columns
                             .filter((c) => c !== target)
                             .map((c) => (

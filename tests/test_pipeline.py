@@ -1,5 +1,6 @@
 import csv
 import json
+import pytest
 
 from orbitforge.pipeline import run_pipeline
 
@@ -93,7 +94,9 @@ def test_degraded_candidate_fails_measured_gate_and_synthetic_never_promotes(tmp
     result, _ = execute(tmp_path, stress="degraded_candidate")
     gate = result["release"]["gates"][0]
     assert gate["status"] == "fail"
-    assert result["models"][0]["brier"] == result["models"][1]["brier"]
+    assert result["models"][0]["brier"] == pytest.approx(
+        result["models"][1]["brier"], abs=1e-12
+    )
     assert result["release"]["decision"] == "insufficient_evidence"
 
 

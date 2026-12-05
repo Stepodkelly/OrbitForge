@@ -209,6 +209,20 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
     def recipes():
         return {"recipes": RECIPES}
 
+    @app.get("/api/v1/examples/classifier.csv")
+    def example_csv():
+        rows = ["signal,temperature,outcome"]
+        for i in range(180):
+            signal = ((i * 17) % 101) / 100
+            rows.append(f"{signal:.2f},{10 + i % 30},{int(signal > 0.48)}")
+        return Response(
+            "\n".join(rows) + "\n",
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": "attachment; filename=custom-classifier.csv"
+            },
+        )
+
     @app.post("/api/v1/plans")
     def plans(spec: MissionSpec):
         data = spec.model_dump()
