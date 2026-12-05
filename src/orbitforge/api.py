@@ -6,11 +6,13 @@ from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import __version__
+from . import amboseli_pipeline as amboseli_workflow
 from .store import Store, STAGES
 from .worker import Worker
 
@@ -231,6 +233,12 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         worker.stop()
 
     app = FastAPI(title="OrbitForge", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://127.0.0.1:5174", "http://localhost:5174"],
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "Idempotency-Key"],
+    )
     app.state.store = store
     app.state.worker = worker
 
@@ -504,6 +512,20 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
             )
         return store.snapshot(rid)
 
+    @app.post("/api/workflows/amboseli/runs", status_code=202)
+    @app.post("/api/v1/workflows/amboseli/runs", status_code=202)
+    def launch_amboseli(
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        workflow = amboseli_workflow
+        if idempotency_key and len(idempotency_key) > 200:
+            raise api_error("invalid_idempotency_key", "Idempotency-Key is too long")
+        store.ensure_registered_project(
+            workflow.PROJECT_ID, workflow.PLAN_ID, workflow.SPEC
+        )
+        snap = create_run(RunRequest(project_id=workflow.PROJECT_ID), idempotency_key)
+        return {"project_id": snap["project_id"], "run_id": snap["run_id"]}
+
     @app.get("/api/v1/runs")
     def runs():
         return {"runs": store.list_runs()}
@@ -525,8 +547,7 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
             raise api_error("invalid_cursor", "after must be nonnegative")
         return {"events": store.events(rid, after)}
 
-    @app.get("/api/v1/runs/{rid}/results")
-    def results(rid: str):
+    def completed_result_path(rid):
         snap = get_run(rid)
         if not snap["result_available"]:
             raise api_error(
@@ -549,10 +570,75 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
                 retryable=True,
                 status=500,
             )
-        return json.loads(p.read_text(encoding="utf-8"))
+        return p
+
+    @app.get("/api/v1/runs/{rid}/results")
+    def results(rid: str):
+        return json.loads(completed_result_path(rid).read_text(encoding="utf-8"))
+
+    @app.get("/api/runs/{rid}/road-exposure")
+    @app.get("/api/v1/runs/{rid}/road-exposure")
+    def road_exposure(rid: str):
+        workflow = amboseli_workflow
+        snap = get_run(rid)
+        if snap["spec"].get("recipe_id") != workflow.RECIPE_ID:
+            raise api_error(
+                "road_exposure_not_found",
+                "Run has no road exposure workflow",
+                status=404,
+            )
+        if snap["status"] == "failed":
+            raise api_error(
+                "road_exposure_withheld",
+                "Run did not release road exposure",
+                status=409,
+            )
+        result_path = completed_result_path(rid)
+        if snap["status"] != "succeeded":
+            raise api_error(
+                "result_not_ready",
+                "Run result is not available",
+                retryable=True,
+                status=409,
+            )
+        invalid = api_error(
+            "road_exposure_integrity",
+            "Released road exposure failed integrity verification",
+            status=500,
+        )
+        try:
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            release = result["release"]
+            if release["decision"] != workflow.RELEASED:
+                raise api_error(
+                    "road_exposure_withheld",
+                    "Run did not release road exposure",
+                    status=409,
+                )
+            metadata = release["artifact"]
+            path = (result_path.parent / workflow.ARTIFACT_NAME).resolve()
+            if not path.is_relative_to(result_path.parent.resolve()):
+                raise invalid
+            raw = path.read_bytes()
+            payload = json.loads(raw)
+            if (
+                metadata.get("filename") != workflow.ARTIFACT_NAME
+                or metadata not in result["artifacts"]
+                or len(raw) != metadata.get("size_bytes")
+                or hashlib.sha256(raw).hexdigest() != metadata.get("sha256")
+                or not workflow.release_metadata_is_valid(payload, rid)
+            ):
+                raise invalid
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise invalid
+        return Response(
+            raw, media_type="application/json", headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/api/v1/runs/{rid}/artifacts/{filename}")
     def artifact(rid: str, filename: str):
+        if filename == amboseli_workflow.ARTIFACT_NAME:
+            return road_exposure(rid)
         snap = get_run(rid)
         if not snap["result_available"]:
             raise api_error(
@@ -736,6 +822,12 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         p = store.project(project_id)
         if not p:
             raise api_error("project_not_found", "Project does not exist", status=404)
+        if project_id == amboseli_workflow.PROJECT_ID:
+            raise api_error(
+                "registered_workflow",
+                "Launch the registered Amboseli workflow directly",
+                status=409,
+            )
         plan = plans(spec)
         direction = next(
             (

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json, logging, threading, time
 from pathlib import Path
 from .store import Store, STAGES
+from .amboseli_pipeline import RECIPE_ID
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +110,13 @@ class Worker:
                     raise ValueError("Selected dataset no longer exists")
                 enriched["_csv_path"] = rec["path"]
                 enriched["_label_review"] = self.store.label_review(spec["dataset_id"])
-            result = run_pipeline(enriched, out, emit)
+            if spec.get("recipe_id") == RECIPE_ID:
+                from .amboseli_pipeline import run_amboseli_pipeline
+
+                enriched["_run_id"] = rid
+                result = run_amboseli_pipeline(enriched, out, emit)
+            else:
+                result = run_pipeline(enriched, out, emit)
             path = out / "result.json"
             tmp = out / "result.json.tmp"
             tmp.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")

@@ -114,6 +114,20 @@ class Store:
             row = c.execute("SELECT spec FROM plans WHERE id=?", (pid,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def ensure_registered_project(self, project_id, plan_id, spec):
+        now = utcnow()
+        encoded = json.dumps(spec)
+        with self.connect() as c:
+            c.execute(
+                "INSERT INTO plans VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
+                (plan_id, encoded, now),
+            )
+            c.execute(
+                """INSERT INTO projects(id,name,brief,spec,plan_id,status,created_at,updated_at)
+                   VALUES(?,?,?,?,?,'ready',?,?) ON CONFLICT(id) DO NOTHING""",
+                (project_id, spec["name"], spec["brief"], encoded, plan_id, now, now),
+            )
+
     def create_run(
         self,
         rid: str,
@@ -349,12 +363,16 @@ class Store:
             if spec.get("recipe_id") == "flood-benchmark"
             else "user_dataset"
             if spec.get("recipe_id") == "custom-csv"
+            else "public_road_exposure_replay"
+            if spec.get("recipe_id") == "amboseli-road-exposure"
             else "synthetic_fixture",
             "status": r["status"],
             "created_at": r["created_at"],
             "updated_at": r["updated_at"],
             "stages": stages,
-            "completed_stages": sum(s["status"] == "succeeded" for s in stages),
+            "completed_stages": sum(
+                s["status"] in {"succeeded", "skipped"} for s in stages
+            ),
             "total_stages": len(stages),
             "last_event_seq": seq,
             "error": r["error"],
