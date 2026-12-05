@@ -64,6 +64,10 @@ Browser tests start an isolated API on port 8001. Screenshots and test artifacts
 
 ## Amboseli road exposure in Save the Animals
 
+Choose **Train and assess roads** for the end-to-end model demo. The factory fits the benchmark candidates, checks the exported winner, then scores a March 16, 2026 Sentinel-1 acquisition over Amboseli. Select **Replay training to map** in the project to follow the recorded events through release. In the app, switch **Trained predictions** and **Observed reference** while keeping the incident, route mode, and forecast fixed. On the local judge run, the reference yielded a 9,006 m Best route to Sinet Delta, while model-derived road exclusions disconnected the graph. These are retrospective policy results on a demonstration road network.
+
+The trained workflow uses the PyTorch compute extra, the six reference inputs described below, and a checksum-verified local radar clip. The v2 road artifact records the model identity and SHA-256, both sets of road measurements, a georeferenced prediction grid, coverage and routes. The first acquisition requires Copernicus access. Cached inputs support subsequent local runs. [March radar setup and processing](docs/amboseli-march-radar.md)
+
 In the factory home, choose **Launch road assessment**. Each new run assesses 11 roads against the March 9–20, 2026 Sentinel-1 mask. Open **Testing** and choose **Replay module** to see the road ID, input provenance, overlap geometry and route checks join at release. **Open Save the Animals** passes the selected run and project to the local app. Switch from **Best** to **Strict** for Sinet Delta to see how the same released measurements change the route.
 
 For a fresh local setup, point `ORBITFORGE_AMBOSELI_INPUT_DIR` at the Save the Animals checkout's `public/data/amboseli` directory before starting `uv run python serve.py`. OrbitForge also accepts the bundled files in `data/raw/amboseli`. It reads roads, locations, scene metadata, the March mask and manifest, and V2 replay cells. The geometry job works offline. The existing map uses an online Esri imagery basemap.

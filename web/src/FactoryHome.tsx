@@ -24,7 +24,7 @@ type Props = {
   onOpen: (project: Project) => void;
   onCreate: (name: string, brief: string) => Promise<void>;
   onSample: () => void;
-  onAssessRoads: () => void;
+  onAssessRoads: (trained: boolean) => void;
   busy: boolean;
   online: boolean;
   runCount: number;
@@ -210,11 +210,16 @@ export function FactoryHome({
         <div>
           <span className="eyebrow">SAVE THE ANIMALS / REGISTERED WORKFLOW</span>
           <h2 id="road-mission-title">Amboseli road-exposure assessment</h2>
-          <p>Assess the March flood window across 11 roads and send the checked result to Save the Animals.</p>
+          <p>Train a water detector, apply it to March radar, and compare routes across 11 roads. The observed-mask assessment is also available.</p>
         </div>
-        <button type="button" className="button primary" disabled={busy || !online} onClick={onAssessRoads}>
-          Launch road assessment <span aria-hidden="true">↗</span>
-        </button>
+        <div className="road-launch-actions">
+          <button type="button" className="button primary" disabled={busy || !online} onClick={() => onAssessRoads(true)}>
+            Train and assess roads <span aria-hidden="true">↗</span>
+          </button>
+          <button type="button" className="button secondary" disabled={busy || !online} onClick={() => onAssessRoads(false)}>
+            Launch road assessment <span aria-hidden="true">↗</span>
+          </button>
+        </div>
       </section>
       <section className="factory-modules-section" aria-label="Factory modules">
         <div className="section-heading">

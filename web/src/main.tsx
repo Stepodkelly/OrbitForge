@@ -4,13 +4,15 @@ import "./styles.css";
 import { RoadRunReport } from "./RoadRunReport";
 import { FactoryHome } from "./FactoryHome";
 import { useModuleReplay } from "./ModuleReplay";
-import { ModuleDeck, ModuleDetail } from "./FactoryModules";
+import { ModuleDeck, ModuleDetail, type RouteComparison } from "./FactoryModules";
 import CoordinatorPanel from "./CoordinatorPanel";
 import GeographicEvidence from "./GeographicEvidence";
 import SpaceBackdrop from "./SpaceBackdrop";
 import LabelReview from "./LabelReview";
 import {
   projectWorkflow,
+  trainedRoadRecipe,
+  isRoadRecipe,
   type Project,
   type MissionSpec,
 } from "./project-contract";
@@ -59,6 +61,7 @@ type Run = {
   result_available: boolean;
 };
 type Result = {
+  route_comparison?: RouteComparison | null;
   dataset: {
     id: string;
     sha256: string;
@@ -253,7 +256,7 @@ function App() {
   const [device, setDevice] = useState<"auto" | "cpu" | "mps" | "cuda">("auto");
   const [neuralEpochs, setNeuralEpochs] = useState(80);
   const [proposal, setProposal] = useState<{
-    recipe_id: Exclude<Spec["recipe_id"], "amboseli-road-exposure">;
+    recipe_id: Exclude<Spec["recipe_id"], "amboseli-road-exposure" | typeof trainedRoadRecipe>;
     model_ids: string[];
     rationale: string;
     mode: string;
@@ -672,7 +675,8 @@ function App() {
     const s = p.spec as Partial<Spec> | null;
     setName(s?.name || p.name);
     setBrief(s?.brief || p.brief);
-    setSelected(s?.recipe_id === "amboseli-road-exposure" ? "surface-water" : s?.recipe_id || "surface-water");
+    if (s?.recipe_id !== trainedRoadRecipe && s?.recipe_id !== "amboseli-road-exposure")
+      setSelected(s?.recipe_id || "surface-water");
     setSeed(s?.seed ?? 42);
     setSampleCount(s?.sample_count ?? 480);
     setStress(s?.stress || "none");
@@ -799,14 +803,14 @@ function App() {
       setBusy(false);
     }
   }
-  async function launchRoadAssessment() {
+  async function launchRoadAssessment(trained: boolean) {
     setBusy(true);
     setError("");
     try {
-      const launch = await request<{ project_id: string; run_id: string }>("/workflows/amboseli/runs", { method: "POST" });
+      const launch = await request<{ project_id: string; run_id: string }>(trained ? "/workflows/amboseli-trained/runs" : "/workflows/amboseli/runs", { method: "POST" });
       const workspace = await request<Project>("/projects/" + encodeURIComponent(launch.project_id));
       await openProject(workspace, launch.run_id);
-      setSelectedModule("testing");
+      setSelectedModule(trained ? "training" : "testing");
       void refreshProjects();
     } catch (e) {
       setError((e as Error).message);
@@ -881,7 +885,7 @@ function App() {
             }}
           >
             {recipes.length ? (
-              recipes.filter((r) => r.id !== "amboseli-road-exposure").map((r) => (
+              recipes.filter((r) => !isRoadRecipe(r.id)).map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
                 </option>
@@ -1273,8 +1277,9 @@ function App() {
       </div>
     </section>
   );
-  const isRoadRun = activeRun?.spec.recipe_id === "amboseli-road-exposure";
-  const roadReleased = isRoadRun && activeRun.status === "succeeded" && result?.release.decision === "road_exposure_released";
+  const trainedRoadRun = activeRun?.spec.recipe_id === trainedRoadRecipe;
+  const isRoadRun = isRoadRecipe(activeRun?.spec.recipe_id);
+  const roadReleased = isRoadRun && activeRun?.status === "succeeded" && result?.release.decision === "road_exposure_released";
   const animalAppUrl = roadReleased && project
     ? "http://127.0.0.1:5174/?" + new URLSearchParams({ factoryRun: activeRun.run_id, factoryProject: project.project_id })
     : null;
@@ -1751,7 +1756,8 @@ function App() {
     </main>
   ) : null;
   const workflowRun = projectWorkflow(project, activeRun);
-  const playback = useModuleReplay(selectedModule, workflowRun, events);
+  const playback = useModuleReplay(trainedRoadRun ? "trained-road-journey" : selectedModule, workflowRun, events);
+  const visibleModule = playback.visibleModule || selectedModule;
   const requiredPending =
     project?.requests.filter((r) => r.status === "pending" && r.required) || [];
   return (
@@ -1849,7 +1855,7 @@ function App() {
               {isRoadRun ? (
                 <>
                   {animalAppUrl && <a className="button primary" href={animalAppUrl} target="_blank" rel="noreferrer">Open Save the Animals ↗</a>}
-                  <button className="button secondary" disabled={busy} onClick={launchRoadAssessment}>Run assessment again</button>
+                  <button className="button secondary" disabled={busy} onClick={() => launchRoadAssessment(trainedRoadRun)}>Run assessment again</button>
                 </>
               ) : <button className="button secondary" onClick={configure}>Configure next run ↗</button>}
               <span className="project-route-id">{project.project_id}</span>
@@ -1910,8 +1916,10 @@ function App() {
           </div>
           <div id="project-requests">
             {isRoadRun ? <div className="road-brief">
-              <strong>March road assessment</strong>
-              <span>Intersect each road with the bundled Sentinel-1 water cells. Compare Best and Strict routes to Sinet Delta before releasing this run’s measurements.</span>
+              <strong>{trainedRoadRun ? "Train and apply a March water detector" : "March road assessment"}</strong>
+              <span>{trainedRoadRun
+                ? "Train candidates on labeled radar, select a model on development events, and use its predictions on Amboseli radar to assess the roads. Compare the predicted and observed March routes on the map."
+                : "Intersect each road with the bundled Sentinel-1 water cells. Compare Best and Strict routes to Sinet Delta before releasing this run’s measurements."}</span>
             </div> : <CoordinatorPanel
               project={project}
               onUpdated={onProjectUpdated}
@@ -1939,7 +1947,7 @@ function App() {
               <span className="project-workflow-note">
                 Recorded stage progress.
                 <br />
-                {isRoadRun ? "Road measurements → independent checks → release decision." : activeRun?.spec.recipe_id === "flood-benchmark"
+                {trainedRoadRun ? "Train candidates → predict March water → compare road exposure." : isRoadRun ? "Road measurements → independent checks → release decision." : activeRun?.spec.recipe_id === "flood-benchmark"
                   ? "Parallel candidates and diagnostic leads · recorded task overlap."
                   : "Branch structure · sequential fixture runtime."}
               </span>
@@ -1947,21 +1955,24 @@ function App() {
             <ModuleDeck
               run={playback.run}
               events={playback.events}
-              selected={selectedModule}
-              onSelect={selectModule}
+              selected={visibleModule}
+              onSelect={id => {
+                if (playback.replaying) playback.stop();
+                selectModule(id);
+              }}
             />
             <div className="project-module-detail">
               <ModuleDetail
-                moduleId={selectedModule}
+                moduleId={visibleModule}
                 run={playback.run}
                 result={playback.replaying ? null : result}
                 events={playback.events}
                 timeline={
                   <>
                     {playback.controls}
-                    {animalAppUrl && (selectedModule === "testing" || selectedModule === "release") && (
+                    {animalAppUrl && (!playback.replaying || visibleModule === "release") && (visibleModule === "testing" || visibleModule === "release" || (trainedRoadRun && visibleModule === "training")) && (
                       <div className="road-handoff">
-                        <span>{result?.dataset.row_count} roads assessed · {result?.test_cards.filter(card => card.status === "pass").length}/{result?.test_cards.length} checks passed</span>
+                        <span>{trainedRoadRun ? "Model predictions" : `${result?.dataset.row_count} roads assessed`} · {result?.test_cards.filter(card => card.status === "pass").length}/{result?.test_cards.length} checks passed</span>
                         <a className="text-action" href={animalAppUrl} target="_blank" rel="noreferrer">View this run in Save the Animals ↗</a>
                       </div>
                     )}

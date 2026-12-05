@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { EventLike, RunLike } from "./FactoryModules";
+import { isRoadRecipe } from "./project-contract";
 import "./module-replay.css";
 
 const stagesByModule: Record<string, string[]> = {
@@ -17,6 +18,7 @@ export function useModuleReplay(
   run: RunLike | null,
   events: EventLike[],
 ) {
+  const wholeRoadRun = moduleId === "trained-road-journey";
   const identity = (run?.run_id || "") + "/" + (moduleId || "");
   const [state, setState] = useState({
     identity: "",
@@ -27,14 +29,16 @@ export function useModuleReplay(
   const steps = events.flatMap((event, i) => {
     if (!event.stage_id?.startsWith("node:") && event.type === "running")
       enclosingStage = event.stage_id || "";
+    if (wholeRoadRun)
+      return ["train", "verify", "release"].includes(enclosingStage) ? [i] : [];
     const stage = event.stage_id?.replace(/^node:/, "").split(".")[0] || "";
     const isTestingBranch =
       moduleId === "testing" &&
       enclosingStage === "verify" &&
       event.stage_id?.startsWith("node:");
     const roadReleaseHandoff = moduleId === "testing" &&
-      run?.spec?.recipe_id === "amboseli-road-exposure" &&
-      event.stage_id === "node:release.road-exposure";
+      isRoadRecipe(run?.spec?.recipe_id) &&
+      ["node:release.road-exposure", "node:release.trained-road-exposure"].includes(event.stage_id || "");
     return roadReleaseHandoff || isTestingBranch || stagesByModule[moduleId || ""]?.includes(stage)
       ? [i]
       : [];
@@ -101,6 +105,12 @@ export function useModuleReplay(
   }
   const move = (i: number, play = false) =>
     setState({ identity, index: i, playing: play });
+  const replayStage = replaying
+    ? [...visibleEvents].reverse().find(event => event.type === "running" && event.stage_id && !event.stage_id.startsWith("node:"))?.stage_id
+    : null;
+  const visibleModule = wholeRoadRun && replayStage
+    ? Object.keys(stagesByModule).find(key => stagesByModule[key].includes(replayStage))
+    : null;
   const controls = canReplay && (
     <section className="module-replay" aria-label="Recorded event playback">
       <div className="module-replay-title">
@@ -112,7 +122,7 @@ export function useModuleReplay(
           <small>
             {replaying
               ? `Event ${index + 1} of ${steps.length}`
-              : `${steps.length} events in this module`}
+              : `${steps.length} events ${wholeRoadRun ? "from training to release" : "in this module"}`}
           </small>
         </span>
       </div>
@@ -135,7 +145,7 @@ export function useModuleReplay(
           }}
         >
           {!replaying
-            ? "Replay module"
+            ? (wholeRoadRun ? "Replay training to map" : "Replay module")
             : playing
               ? "Pause replay"
               : index === steps.length - 1
@@ -150,5 +160,5 @@ export function useModuleReplay(
       </div>
     </section>
   );
-  return { run: snapshot, events: visibleEvents, replaying, controls };
+  return { run: snapshot, events: visibleEvents, replaying, controls, visibleModule, stop: () => move(-1) };
 }

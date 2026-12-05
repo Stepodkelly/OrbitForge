@@ -1,8 +1,11 @@
+export const trainedRoadRecipe = "amboseli-trained-roads";
+export const isRoadRecipe = (id?: string) => id === "amboseli-road-exposure" || id === trainedRoadRecipe;
+
 export type MissionSpec = {
   name: string;
   brief: string;
   recipe_id:
-    "surface-water" | "canopy-stress" | "custom-csv" | "flood-benchmark" | "amboseli-road-exposure";
+    "surface-water" | "canopy-stress" | "custom-csv" | "flood-benchmark" | "amboseli-road-exposure" | typeof trainedRoadRecipe;
   seed: number;
   sample_count: number;
   issue_time: string;

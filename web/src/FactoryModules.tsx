@@ -36,7 +36,13 @@ export type RuntimeNode = {
   detail?: string;
 };
 export type RuntimeEdge = { source: string; target: string };
+export type RouteComparison = Record<"model" | "reference", Record<"best_available" | "strict_clear", {
+  status: string;
+  distance_meters: number;
+  safety_class: string;
+}>>;
 export type ResultLike = {
+  route_comparison?: RouteComparison | null;
   training_design?: {
     status?: string;
     selected_model_ids?: string[] | null;
