@@ -609,3 +609,32 @@
 .coordinator-state.waiting {
   color: #ffd18a;
 }
+
+.road-mission, .road-report, .road-brief {
+  background: linear-gradient(115deg, #122e39f0, #111929ed 68%);
+  border: 1px solid #34515e;
+  border-radius: 14px;
+  padding: clamp(18px, 3vw, 38px);
+}
+.road-mission { display: flex; align-items: center; gap: 22px; margin: 20px 0 36px; }
+.road-mission-marker { font-size: 42px; color: #86ebdb; }
+.road-mission h2, .road-report h2 { margin: 8px 0; letter-spacing: -.035em; }
+.road-mission p, .road-report p, .road-brief span { color: #b8c8d4; line-height: 1.55; font-size: 14px; }
+.road-mission p { margin: 0; }
+.road-mission .button { flex-shrink: 0; margin-left: auto; }
+.road-brief { display: grid; gap: 6px; padding: 18px 22px; }
+.road-report { margin: 24px 0; }
+.road-report code { color: #bdd8e9; overflow-wrap: anywhere; }
+.road-checks { list-style: none; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(200px,100%),1fr)); gap: 12px; padding: 0; margin: 22px 0; }
+.road-checks li { padding: 16px; border: 1px solid #344b59; border-radius: 8px; background: #091624bb; }
+.road-checks small { display: block; color: #85deba; font: 10px var(--mono); margin-bottom: 8px; }
+.road-checks li[data-status="fail"] small { color: #ff9faa; }
+.road-checks p { margin-bottom: 0; }
+@media (max-width: 700px) {
+  .road-mission { flex-wrap: wrap; gap: 12px; }
+  .road-mission-marker { display: none; }
+  .road-mission .button { margin-left: 0; }
+}
+
+.road-handoff { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding: 12px 16px; border: 1px solid #31514d; border-radius: 8px; background: #102a28; }
+.road-handoff span { font-size: 12px; color: #bcdfcf; }

@@ -149,6 +149,9 @@ def test_amboseli_registered_run_and_release(tmp_path, monkeypatch, accept):
                 == "road_exposure_integrity"
             )
             assert client.get(download).status_code == 500
+            artifact.unlink()
+            assert client.get(exposure).status_code == 500
+            assert client.get(exposure).json()["detail"]["code"] == "road_exposure_integrity"
         else:
             assert response.status_code == 409
             assert response.json()["detail"]["code"] == "road_exposure_withheld"

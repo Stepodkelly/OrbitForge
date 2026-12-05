@@ -62,6 +62,20 @@ npx playwright test -c tests/playwright.config.ts
 
 Browser tests start an isolated API on port 8001. Screenshots and test artifacts stay under ignored `test-results/`. An additional real-data browser journey can be enabled with `ORBITFORGE_LIVE_BENCHMARK=1 npm --prefix web run test:e2e`; it downloads the bounded benchmark, so normal CI keeps that journey opt-in. Offline tests generate explicitly labelled tiny raster fixtures.
 
+## Amboseli road exposure in Save the Animals
+
+In the factory home, choose **Launch road assessment**. Each new run assesses 11 roads against the March 9–20, 2026 Sentinel-1 mask. Open **Testing** and choose **Replay module** to see the road ID, input provenance, overlap geometry and route checks join at release. **Open Save the Animals** passes the selected run and project to the local app. Switch from **Best** to **Strict** for Sinet Delta to see how the same released measurements change the route.
+
+For a fresh local setup, point `ORBITFORGE_AMBOSELI_INPUT_DIR` at the Save the Animals checkout's `public/data/amboseli` directory before starting `uv run python serve.py`. OrbitForge also accepts the bundled files in `data/raw/amboseli`. It reads roads, locations, scene metadata, the March mask and manifest, and V2 replay cells. The geometry job works offline. The existing map uses an online Esri imagery basemap.
+
+Run the integrated Save the Animals checkout with `npm ci` and `npm run dev:web -- --port 5174 --strictPort`. With the factory on port 8000 and the app on port 5174, run the browser handoff regression from OrbitForge's `web/` directory:
+
+```bash
+ORBITFORGE_AMBOSELI_E2E=1 npm run test:e2e -- tests/amboseli-handoff.spec.ts
+```
+
+The consumer requests `GET /api/runs/{run_id}/road-exposure`. The released JSON uses schema `orbitforge.road-exposure.v1` and records the observation window, SHA-256 input checksums, radius and per-road satellite measurements. The app verifies the run and applies the satellite and forecast adjustments once each. An unavailable assessment disables March routing. The map's other observation windows continue to use their local replays.
+
 ## Consume the factory output
 
 Download the selected model JSON and manifest from a completed run. Numeric JSON exports include training preprocessing and fitted coefficients, forest/boosting trees, or neural weights. The independent standard-library scorer reproduces their predictions without sklearn/PyTorch or executable model objects:

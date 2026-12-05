@@ -32,7 +32,10 @@ export function useModuleReplay(
       moduleId === "testing" &&
       enclosingStage === "verify" &&
       event.stage_id?.startsWith("node:");
-    return isTestingBranch || stagesByModule[moduleId || ""]?.includes(stage)
+    const roadReleaseHandoff = moduleId === "testing" &&
+      run?.spec?.recipe_id === "amboseli-road-exposure" &&
+      event.stage_id === "node:release.road-exposure";
+    return roadReleaseHandoff || isTestingBranch || stagesByModule[moduleId || ""]?.includes(stage)
       ? [i]
       : [];
   });
@@ -81,7 +84,7 @@ export function useModuleReplay(
     snapshot = {
       ...run,
       stages,
-      completed_stages: stages.filter((s) => s.status === "succeeded").length,
+      completed_stages: stages.filter((s) => s.status === "succeeded" || s.status === "skipped").length,
       status:
         visibleEvents.length === events.length
           ? run.status

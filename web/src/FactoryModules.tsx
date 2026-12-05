@@ -15,6 +15,7 @@ export type ModuleStage = {
   attempt_number?: number;
 };
 export type RunLike = {
+  spec?: { recipe_id?: string };
   run_id: string;
   status: string;
   mode?: string;
@@ -204,6 +205,11 @@ const modules: Module[] = [
     branches: ["Gate results", "Scope & limits", "Manifest"],
   },
 ];
+const roadModuleSubtitles: Record<FactoryModuleId, string> = {
+  planning: "March mission", evidence: "Assess road exposure", datasets: "Freeze measurements",
+  training: "Deterministic policy", testing: "Check route behavior", release: "Publish assessment",
+};
+const isRoadAssessment = (run: RunLike | null) => run?.spec?.recipe_id === "amboseli-road-exposure";
 const statusLabel = (status: string) =>
   (
     ({
@@ -465,6 +471,23 @@ function moduleGraphContextIds(
   const selected = new Set(
     [...byId.keys()].filter((id) => moduleForNodeId(id) === moduleId),
   );
+  // A released road assessment records the testing branches as explicit parents
+  // of the release gate. Both workspaces show that same handoff.
+  if (moduleId === "testing" || moduleId === "release") {
+    for (const [id, entry] of byId) {
+      if (entry.kind !== "release-decision") continue;
+      const event = latest.get(id);
+      const parents = event ? nodeEventMetadata(event).parent_ids : undefined;
+      if (!Array.isArray(parents)) continue;
+      const tests = parents.filter((parent): parent is string =>
+        typeof parent === "string" && byId.has(parent) && moduleForNodeId(parent) === "testing",
+      );
+      if (tests.length) {
+        selected.add(id);
+        tests.forEach(parent => selected.add(parent));
+      }
+    }
+  }
   const isRepairContext = (id: string) => {
     const kind = byId.get(id)?.kind?.toLowerCase() || "";
     return (
@@ -514,6 +537,7 @@ function recordedDecision(
   }
   if (moduleId === "evidence") {
     const dataset = result?.dataset;
+    if (isRoadAssessment(run) && stage("align")?.detail) return stage("align")?.detail;
     if (dataset)
       return `Evidence frozen: ${dataset.row_count ?? "?"} rows from ${dataset.source_kind || "recorded source"}.`;
     const align = stage("align") || stage("ingest");
@@ -1111,7 +1135,7 @@ export function ModuleDeck({
                   {m.number} <i />
                 </span>
                 <b className="fm-module-title">{m.title}</b>
-                <small className="fm-module-subtitle">{m.subtitle}</small>
+                <small className="fm-module-subtitle">{isRoadAssessment(run) ? roadModuleSubtitles[m.id] : m.subtitle}</small>
                 <span className={`fm-module-status ${state}`}>
                   <i>
                     {failed
@@ -1240,6 +1264,7 @@ export function ModuleDetail({
     };
   }, [Boolean(onClose)]);
   const module = modules.find((m) => m.id === moduleId);
+  const roadAssessment = isRoadAssessment(run);
   if (!module) return null;
   const state = aggregate(run, module),
     relevant = module.stages
@@ -1362,8 +1387,12 @@ export function ModuleDetail({
           },
         ]
       : [];
-  const orbitNodes = runtime.nodes.length
+  const roadStageNodes = relevant.map(stage => ({
+    id: `stage:${stage.id}`, label: stage.name, status: stage.status || "queued", detail: stage.detail,
+  }));
+  const orbitNodes: RuntimeNode[] = runtime.nodes.length
     ? runtime.nodes
+    : roadAssessment ? roadStageNodes
     : legacyStageNode.length
       ? [...legacyStageNode, ...fallbackNodes]
       : fallbackNodes;
@@ -1444,7 +1473,7 @@ export function ModuleDetail({
           <div className="fm-detail-heading">
             <span className="fm-eyebrow">MODULE {module.number} / FACTORY</span>
             <h2 id="fm-detail-title">{module.title}</h2>
-            <p>{module.subtitle}</p>
+            <p>{roadAssessment ? roadModuleSubtitles[module.id] : module.subtitle}</p>
           </div>
           <button
             className="fm-motion-control"
@@ -1935,7 +1964,7 @@ export function ModuleDetail({
                 </p>
               </div>
             )}
-            {module.id === "training" && (
+            {module.id === "training" && !roadAssessment && (
               <div className="fm-detail-section">
                 <span className="fm-eyebrow">MEASURED CANDIDATES</span>
                 {models.length ? (

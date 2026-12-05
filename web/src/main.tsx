@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import { RoadRunReport } from "./RoadRunReport";
 import { FactoryHome } from "./FactoryHome";
 import { useModuleReplay } from "./ModuleReplay";
 import { ModuleDeck, ModuleDetail } from "./FactoryModules";
@@ -252,7 +253,7 @@ function App() {
   const [device, setDevice] = useState<"auto" | "cpu" | "mps" | "cuda">("auto");
   const [neuralEpochs, setNeuralEpochs] = useState(80);
   const [proposal, setProposal] = useState<{
-    recipe_id: Spec["recipe_id"];
+    recipe_id: Exclude<Spec["recipe_id"], "amboseli-road-exposure">;
     model_ids: string[];
     rationale: string;
     mode: string;
@@ -671,7 +672,7 @@ function App() {
     const s = p.spec as Partial<Spec> | null;
     setName(s?.name || p.name);
     setBrief(s?.brief || p.brief);
-    setSelected(s?.recipe_id || "surface-water");
+    setSelected(s?.recipe_id === "amboseli-road-exposure" ? "surface-water" : s?.recipe_id || "surface-water");
     setSeed(s?.seed ?? 42);
     setSampleCount(s?.sample_count ?? 480);
     setStress(s?.stress || "none");
@@ -798,6 +799,21 @@ function App() {
       setBusy(false);
     }
   }
+  async function launchRoadAssessment() {
+    setBusy(true);
+    setError("");
+    try {
+      const launch = await request<{ project_id: string; run_id: string }>("/workflows/amboseli/runs", { method: "POST" });
+      const workspace = await request<Project>("/projects/" + encodeURIComponent(launch.project_id));
+      await openProject(workspace, launch.run_id);
+      setSelectedModule("testing");
+      void refreshProjects();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const onProjectUpdated = (p: Project) => {
     adoptProject(p);
     if (!activeRun && p.spec) setEditing(true);
@@ -865,7 +881,7 @@ function App() {
             }}
           >
             {recipes.length ? (
-              recipes.map((r) => (
+              recipes.filter((r) => r.id !== "amboseli-road-exposure").map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
                 </option>
@@ -1257,7 +1273,14 @@ function App() {
       </div>
     </section>
   );
-  const runReport = activeRun ? (
+  const isRoadRun = activeRun?.spec.recipe_id === "amboseli-road-exposure";
+  const roadReleased = isRoadRun && activeRun.status === "succeeded" && result?.release.decision === "road_exposure_released";
+  const animalAppUrl = roadReleased && project
+    ? "http://127.0.0.1:5174/?" + new URLSearchParams({ factoryRun: activeRun.run_id, factoryProject: project.project_id })
+    : null;
+  const runReport = activeRun && isRoadRun ? (
+    <RoadRunReport run={activeRun} result={result} />
+  ) : activeRun ? (
     <main className="workspace" id="run-report">
       <div className="workspace-head">
         <div>
@@ -1823,9 +1846,12 @@ function App() {
               <span className={"project-status " + project.status}>
                 {project.status.replaceAll("_", " ")}
               </span>
-              <button className="button secondary" onClick={configure}>
-                Configure next run ↗
-              </button>
+              {isRoadRun ? (
+                <>
+                  {animalAppUrl && <a className="button primary" href={animalAppUrl} target="_blank" rel="noreferrer">Open Save the Animals ↗</a>}
+                  <button className="button secondary" disabled={busy} onClick={launchRoadAssessment}>Run assessment again</button>
+                </>
+              ) : <button className="button secondary" onClick={configure}>Configure next run ↗</button>}
               <span className="project-route-id">{project.project_id}</span>
             </div>
           </header>
@@ -1868,7 +1894,7 @@ function App() {
                     ?.scrollIntoView({ behavior: "smooth" })
                 }
               >
-                Coordinator{" "}
+                {isRoadRun ? "Mission brief" : "Coordinator"}{" "}
                 {requiredPending.length ? "· " + requiredPending.length : ""}
               </button>
               <button
@@ -1883,11 +1909,14 @@ function App() {
             </div>
           </div>
           <div id="project-requests">
-            <CoordinatorPanel
+            {isRoadRun ? <div className="road-brief">
+              <strong>March road assessment</strong>
+              <span>Intersect each road with the bundled Sentinel-1 water cells. Compare Best and Strict routes to Sinet Delta before releasing this run’s measurements.</span>
+            </div> : <CoordinatorPanel
               project={project}
               onUpdated={onProjectUpdated}
               onConfigure={configure}
-            />
+            />}
           </div>
           {activeRun?.status === "waiting_for_input" && (
             <div className="project-paused-band">
@@ -1910,7 +1939,7 @@ function App() {
               <span className="project-workflow-note">
                 Recorded stage progress.
                 <br />
-                {activeRun?.spec.recipe_id === "flood-benchmark"
+                {isRoadRun ? "Road measurements → independent checks → release decision." : activeRun?.spec.recipe_id === "flood-benchmark"
                   ? "Parallel candidates and diagnostic leads · recorded task overlap."
                   : "Branch structure · sequential fixture runtime."}
               </span>
@@ -1927,7 +1956,17 @@ function App() {
                 run={playback.run}
                 result={playback.replaying ? null : result}
                 events={playback.events}
-                timeline={playback.controls}
+                timeline={
+                  <>
+                    {playback.controls}
+                    {animalAppUrl && (selectedModule === "testing" || selectedModule === "release") && (
+                      <div className="road-handoff">
+                        <span>{result?.dataset.row_count} roads assessed · {result?.test_cards.filter(card => card.status === "pass").length}/{result?.test_cards.length} checks passed</span>
+                        <a className="text-action" href={animalAppUrl} target="_blank" rel="noreferrer">View this run in Save the Animals ↗</a>
+                      </div>
+                    )}
+                  </>
+                }
                 requests={project.requests}
               />
             </div>
@@ -1977,6 +2016,7 @@ function App() {
           }}
           onCreate={createProject}
           onSample={launchSample}
+          onAssessRoads={launchRoadAssessment}
           busy={busy}
           online={health === "online"}
         />

@@ -2,7 +2,7 @@ export type MissionSpec = {
   name: string;
   brief: string;
   recipe_id:
-    "surface-water" | "canopy-stress" | "custom-csv" | "flood-benchmark";
+    "surface-water" | "canopy-stress" | "custom-csv" | "flood-benchmark" | "amboseli-road-exposure";
   seed: number;
   sample_count: number;
   issue_time: string;
