@@ -106,7 +106,42 @@ class PlanRequest(BaseModel):
 
 
 class RunRequest(BaseModel):
-    plan_id: str
+    plan_id: str | None = None
+    project_id: str | None = None
+
+
+class ProjectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=80)
+    brief: str = Field(max_length=1000)
+
+    @field_validator("name")
+    @classmethod
+    def trim_project_name(cls, v):
+        v = v.strip()
+        if len(v) < 2:
+            raise ValueError("name must contain at least 2 non-space characters")
+        return v
+
+    @field_validator("brief")
+    @classmethod
+    def trim_project_brief(cls, v):
+        return v.strip()
+
+
+class RequestAnswer(BaseModel):
+    option_id: str = Field(min_length=1, max_length=80)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class OperatorRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=2, max_length=120)
+    description: str = Field(min_length=2, max_length=1000)
+    stage_id: str
+    required: bool = True
+    kind: Literal["direction", "dataset", "review", "configuration"] = "review"
+    options: list[dict[str, str]] = Field(min_length=1, max_length=12)
 
 
 def api_error(code, message, retryable=False, status=400):
@@ -290,18 +325,45 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         body: RunRequest,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ):
-        spec = store.get_plan(body.plan_id)
+        project_id = body.project_id
+        plan_id = body.plan_id
+        if project_id:
+            project = store.project(project_id)
+            if not project:
+                raise api_error(
+                    "project_not_found", "Project does not exist", status=404
+                )
+            if not project["spec"] or not project["_plan_id"]:
+                raise api_error(
+                    "project_not_configured", "Configure a valid mission before launch"
+                )
+            if store.pending_required(project_id, configuration_only=True):
+                raise api_error(
+                    "project_configuration_pending",
+                    "Resolve required project configuration before launch",
+                )
+            if plan_id and plan_id != project["_plan_id"]:
+                raise api_error(
+                    "stale_project_plan",
+                    "Plan does not match the project's current configuration",
+                )
+            plan_id = project["_plan_id"]
+        if not plan_id:
+            raise api_error(
+                "plan_required", "plan_id or configured project_id is required"
+            )
+        spec = store.get_plan(plan_id)
         if not spec:
             raise api_error("plan_not_found", "Plan does not exist", status=404)
         if idempotency_key and len(idempotency_key) > 200:
             raise api_error("invalid_idempotency_key", "Idempotency-Key is too long")
         try:
             rid, created = store.create_run(
-                uuid.uuid4().hex, body.plan_id, spec, idempotency_key
+                uuid.uuid4().hex, plan_id, spec, idempotency_key, project_id=project_id
             )
         except RuntimeError as e:
             raise api_error("queue_full", str(e), retryable=True, status=429)
-        if not created and store.run_plan_id(rid) != body.plan_id:
+        if not created and store.run_plan_id(rid) != plan_id:
             raise api_error(
                 "idempotency_conflict",
                 "Idempotency-Key was already used for a different plan",
@@ -419,7 +481,9 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         spec, pid = old
         new = uuid.uuid4().hex
         try:
-            store.create_run(new, pid, spec, retry_of=rid)
+            store.create_run(
+                new, pid, spec, retry_of=rid, project_id=previous.get("project_id")
+            )
         except RuntimeError as e:
             raise api_error("queue_full", str(e), retryable=True, status=429)
         return store.snapshot(new)
@@ -475,6 +539,205 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
             "row_count": len(rows),
             "columns": columns,
             "sha256": digest,
+        }
+
+    def public_project(project_id):
+        project = store.project(project_id)
+        if not project:
+            raise api_error("project_not_found", "Project does not exist", status=404)
+        project.pop("_plan_id", None)
+        return project
+
+    @app.get("/api/v1/projects")
+    def list_projects():
+        return {
+            "projects": [
+                {k: v for k, v in p.items() if k != "_plan_id"}
+                for p in store.list_projects()
+            ]
+        }
+
+    @app.post("/api/v1/projects")
+    def create_project(body: ProjectCreate):
+        req = {
+            "id": uuid.uuid4().hex,
+            "title": "Choose mission direction",
+            "description": "Select which evidence and recipe should drive this project.",
+            "kind": "direction",
+            "required": True,
+            "stage_id": "spec",
+            "options": [
+                {
+                    "id": "surface-water",
+                    "label": "Surface water",
+                    "description": "Replay the surface water fixture.",
+                },
+                {
+                    "id": "canopy-stress",
+                    "label": "Canopy stress",
+                    "description": "Replay the canopy stress fixture.",
+                },
+                {
+                    "id": "custom-csv",
+                    "label": "Custom CSV",
+                    "description": "Configure a user-supplied dataset.",
+                },
+            ],
+        }
+        project = store.create_project(
+            uuid.uuid4().hex, body.name.strip(), body.brief.strip(), req
+        )
+        return public_project(project["project_id"])
+
+    @app.get("/api/v1/projects/{project_id}")
+    def get_project(project_id: str):
+        return public_project(project_id)
+
+    @app.post("/api/v1/projects/{project_id}/configure")
+    def configure_project(project_id: str, spec: MissionSpec):
+        p = store.project(project_id)
+        if not p:
+            raise api_error("project_not_found", "Project does not exist", status=404)
+        direction = next(
+            (r for r in p["requests"] if r["kind"] == "direction" and r["answer"]), None
+        )
+        if (
+            direction
+            and direction["answer"]["option_id"]
+            in {"surface-water", "canopy-stress", "custom-csv"}
+            and direction["answer"]["option_id"] != spec.recipe_id
+        ):
+            fixture_fallback = any(
+                r["kind"] == "dataset"
+                and r["answer"]
+                and r["answer"]["option_id"] == "use-fixture"
+                for r in p["requests"]
+            )
+            if not fixture_fallback and not p["runs"]:
+                raise api_error(
+                    "direction_mismatch",
+                    "Mission recipe does not match the selected project direction",
+                )
+        fixture_choice = next(
+            (
+                r
+                for r in p["requests"]
+                if r["kind"] == "dataset"
+                and r["answer"]
+                and r["answer"]["option_id"] == "use-fixture"
+            ),
+            None,
+        )
+        if fixture_choice and spec.recipe_id != "surface-water" and not p["runs"]:
+            raise api_error(
+                "dataset_choice_mismatch",
+                "Use-fixture selects the surface water fixture",
+            )
+        plan = plans(spec)
+        project = store.configure_project(
+            project_id, spec.model_dump(), plan["plan_id"]
+        )
+        return public_project(project_id)
+
+    @app.post("/api/v1/projects/{project_id}/requests/{request_id}/answer")
+    def answer_project_request(project_id: str, request_id: str, body: RequestAnswer):
+        p = store.project(project_id)
+        if not p:
+            raise api_error("project_not_found", "Project does not exist", status=404)
+        req = next((r for r in p["requests"] if r["id"] == request_id), None)
+        if not req:
+            raise api_error(
+                "request_not_found", "Coordinator request does not exist", status=404
+            )
+        if body.option_id not in {x["id"] for x in req["options"]}:
+            raise api_error("invalid_option", "Select one of the listed options")
+        if req["status"] == "resolved":
+            if req["answer"] == body.model_dump():
+                return public_project(project_id)
+            raise api_error(
+                "request_already_resolved",
+                "Resolved coordinator requests cannot be changed",
+                status=409,
+            )
+        if req["kind"] == "dataset" and body.option_id == "configure-dataset":
+            return public_project(project_id)
+        updated = store.answer_request(project_id, request_id, body.model_dump())
+        return public_project(project_id)
+
+    @app.post("/api/v1/projects/{project_id}/requests")
+    def add_project_request(project_id: str, body: OperatorRequest):
+        if not store.project_row(project_id):
+            raise api_error("project_not_found", "Project does not exist", status=404)
+        if body.stage_id not in {x[0] for x in STAGES}:
+            raise api_error("invalid_stage", "stage_id must match a pipeline stage")
+        if any(
+            not o.get("id")
+            or len(o.get("id", "")) > 80
+            or not o.get("label")
+            or len(o.get("label", "")) > 120
+            or len(o.get("description", "")) > 400
+            or set(o) - {"id", "label", "description"}
+            for o in body.options
+        ):
+            raise api_error(
+                "invalid_options",
+                "Option ids, labels, and descriptions exceed their limits or contain unsupported fields",
+            )
+        if len({o["id"] for o in body.options}) != len(body.options):
+            raise api_error("invalid_options", "Option ids must be unique")
+        body.options = [
+            {
+                "id": o["id"],
+                "label": o["label"],
+                "description": o.get("description", ""),
+            }
+            for o in body.options
+        ]
+        req = body.model_dump()
+        req["id"] = uuid.uuid4().hex
+        return public_project(store.add_request(project_id, req)["project_id"])
+
+    @app.get("/api/v1/datasets/{dataset_id}")
+    def dataset_metadata(dataset_id: str):
+        row = store.dataset(dataset_id)
+        if not row:
+            raise api_error("dataset_not_found", "Dataset does not exist", status=404)
+        return {
+            "dataset_id": row["id"],
+            "name": row["name"],
+            "row_count": row["row_count"],
+            "columns": json.loads(row["columns_json"]),
+            "sha256": row["sha256"],
+        }
+
+    @app.get("/api/v1/integrations")
+    def integrations():
+        definitions = [
+            (
+                "earthdata",
+                "NASA Earthdata",
+                "NASA_EARTHDATA_TOKEN",
+                "Optional Earthdata credential; live adapters are not implemented.",
+            ),
+            (
+                "openai",
+                "OpenAI",
+                "OPENAI_API_KEY",
+                "Optional model provider credential; OrbitForge makes no provider calls.",
+            ),
+        ]
+        return {
+            "integrations": [
+                {
+                    "id": i,
+                    "name": n,
+                    "status": "available" if os.environ.get(env) else "missing",
+                    "environment_variable": env,
+                    "required": False,
+                    "description": d,
+                }
+                for i, n, env, d in definitions
+            ]
         }
 
     dist = (

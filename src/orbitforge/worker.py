@@ -8,6 +8,10 @@ from .store import Store, STAGES
 log = logging.getLogger(__name__)
 
 
+class _WorkerStopping(Exception):
+    """Internal signal to leave a waiting checkpoint recoverable on shutdown."""
+
+
 class Worker:
     def __init__(self, store: Store):
         self.store = store
@@ -62,6 +66,26 @@ class Worker:
             }:
                 raise ValueError("Pipeline emitted an invalid stage transition")
             current["stage"] = stage if status == "running" else current["stage"]
+            if status == "running":
+                project_id = self.store.project_id_for_run(rid)
+                pending = (
+                    self.store.pending_required(project_id, stage_id=stage)
+                    if project_id
+                    else []
+                )
+                if pending:
+                    titles = ", ".join(x["title"] for x in pending)
+                    self.store.wait_for_request(
+                        rid, stage, f"Waiting for required project input: {titles}"
+                    )
+                    while pending and not self._stop.wait(0.2):
+                        pending = self.store.pending_required(
+                            project_id, stage_id=stage
+                        )
+                    if self._stop.is_set():
+                        raise _WorkerStopping()
+                    self.store.resume_waiting(rid, stage)
+                    return
             self.store.transition(rid, stage, status, str(detail)[:2000])
 
         try:
@@ -81,6 +105,9 @@ class Worker:
             tmp.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
             tmp.replace(path)
             self.store.finish(rid, "succeeded", result=True)
+        except _WorkerStopping:
+            # The waiting state is persisted. Startup recovery will replay the run.
+            return
         except Exception as e:
             log.exception("Run %s failed", rid)
             if current["stage"]:

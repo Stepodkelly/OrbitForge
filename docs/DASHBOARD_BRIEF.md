@@ -26,3 +26,7 @@ Existing POST /runs body adds optional project_id. Direct runs auto-create a pro
 Coordinator owns main.tsx routing/page integration, shared TS project contract, acceptance tests, docs and final review. Backend worker owns api.py/store.py/worker.py and backend project tests. Graph worker owns FactoryModules.tsx and factory-modules.css. Request UI worker owns CoordinatorPanel.tsx and coordinator-panel.css. No worker edits shared files or dependency locks; no commits.
 
 CoordinatorPanel props: `{project:Project,onUpdated:(project:Project)=>void,onConfigure:()=>void}`. It calls the APIs above itself. Graph exports `ModuleDeck` props `{run:RunLike|null,onSelect:(moduleId:string)=>void,selected?:string}` and `ModuleDetail` props `{moduleId:string,run:RunLike|null,result:ResultLike|null,events:EventLike[],onClose?:()=>void}`. Its structural types should match current main.tsx types; no shared types need importing. Module identifiers planning/evidence/datasets/training/testing/release. Main imports both components.
+
+## Backend checkpoint
+
+Project persistence, atomic run linkage/backfill, source decisions, validated configuration, immutable resolved answers, required stage waits/resume/restart recovery, and secret-presence-only integration status are implemented. The backend milestone passes 26 Python tests. The page/graph/decision UI is a separate integration milestone; this checkpoint alone does not claim the new dashboard is shipped.
