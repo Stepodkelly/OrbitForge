@@ -73,6 +73,16 @@ def test_real_pipeline_contract_and_degenerate_evaluation_gate(tmp_path, monkeyp
         e["source"] in ids or e["source"].startswith("stage:")
         for e in result["runtime_graph"]["edges"]
     )
+    edge_pairs = [(e["source"], e["target"]) for e in result["runtime_graph"]["edges"]]
+    assert len(edge_pairs) == len(set(edge_pairs))
+    selection_event = next(
+        event
+        for event in events
+        if event[0] == "node:train.selection" and event[1] == "running"
+    )
+    selection_payload = json.loads(selection_event[2])
+    assert selection_payload["parent_ids"]
+    assert all(parent in ids for parent in selection_payload["parent_ids"])
     assert len({m["n_evaluation"] for m in result["models"]}) == 1
     for a in result["artifacts"]:
         raw = (tmp_path / a["filename"]).read_bytes()
@@ -281,4 +291,80 @@ def test_repair_spatial_retest_failure_remains_release_blocking(tmp_path, monkey
     assert diagnostic_gate["status"] == "fail"
     assert any(
         "spatial" in c["id"] and c["status"] == "fail" for c in result["test_cards"]
+    )
+
+
+def test_live_join_events_match_deduplicated_runtime_graph(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "orbitforge.benchmark.prepare_flood_benchmark", lambda *a: fixture_bundle()
+    )
+    monkeypatch.setattr("orbitforge.agents.configuration", lambda: {"configured": True})
+    monkeypatch.setattr(
+        "orbitforge.agents.investigation_provider",
+        lambda _emit: lambda _lead, _summary: [],
+    )
+
+    def design(spec, emit):
+        for index in range(1, 4):
+            node = f"node:train.design.reviewer-{index}"
+            emit(node, "running", "review")
+            emit(node, "succeeded", "reviewed")
+        node = "node:train.design.selection"
+        emit(node, "running", "select")
+        emit(node, "succeeded", "selected")
+        return {
+            "status": "completed",
+            "selected_model_ids": ["logistic-challenger"],
+            "hyperparameters": {},
+            "rationale": "fixture",
+            "provider": "test",
+            "proposals": [],
+        }
+
+    def synthesis(_cards, emit):
+        node = "node:verify.synthesis"
+        emit(node, "running", "synthesis")
+        emit(node, "succeeded", "synthesized")
+        return {"status": "completed", "detail": "fixture"}
+
+    monkeypatch.setattr("orbitforge.agents.design_training", design)
+    monkeypatch.setattr("orbitforge.agents.synthesize", synthesis)
+    events = []
+    result = run_pipeline(
+        {
+            "recipe_id": "flood-benchmark",
+            "seed": 12,
+            "sample_count": 400,
+            "model_ids": ["frequency-baseline", "logistic-challenger"],
+            "use_ai": True,
+            "stress": "sensor_dropout",
+        },
+        tmp_path,
+        lambda *event: events.append(event),
+    )
+    graph = result["runtime_graph"]
+    by_id = {node["id"]: node for node in graph["nodes"]}
+    edge_pairs = [(edge["source"], edge["target"]) for edge in graph["edges"]]
+    assert len(edge_pairs) == len(set(edge_pairs))
+    payloads = {
+        event[0]: json.loads(event[2])
+        for event in events
+        if event[0].startswith("node:") and event[2].startswith("{")
+    }
+    for node_id in (
+        "node:train.design.selection",
+        "node:train.selection",
+        "node:verify.synthesis",
+    ):
+        assert node_id in payloads
+        payload = payloads[node_id]
+        assert payload["parent_ids"]
+        assert all(parent in by_id for parent in payload["parent_ids"])
+        assert all(
+            {"source": parent, "target": node_id} in graph["edges"]
+            for parent in payload["parent_ids"]
+        )
+    assert any(
+        parent.startswith("node:retest.1.")
+        for parent in payloads["node:verify.synthesis"]["parent_ids"]
     )

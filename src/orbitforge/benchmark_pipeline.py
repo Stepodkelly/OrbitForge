@@ -40,17 +40,25 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             except (json.JSONDecodeError, TypeError):
                 metadata = {}
             parent = metadata.get("parent_id")
-            if parent and not any(
-                edge["source"] == parent and edge["target"] == identity
-                for edge in edges
-            ):
-                edges.append({"source": parent, "target": identity})
+            parents = list(
+                dict.fromkeys(
+                    ([parent] if parent else [])
+                    + list(metadata.get("parent_ids") or [])
+                )
+            )
+            for source in parents:
+                if not any(
+                    edge["source"] == source and edge["target"] == identity
+                    for edge in edges
+                ):
+                    edges.append({"source": source, "target": identity})
             nodes[identity] = {
                 "id": identity,
                 "label": metadata.get(
                     "label", identity.split(".")[-1].replace("-", " ")
                 ),
                 "parent": parent,
+                "parents": parents,
                 "status": status,
                 "detail": str(metadata.get("detail", detail)),
                 "kind": metadata.get("kind"),
@@ -199,9 +207,14 @@ def run_benchmark_pipeline(spec, output_dir, emit):
 
         def design_event(stage, status, detail):
             if stage.startswith("node:"):
+                reviewers = [
+                    f"node:train.design.reviewer-{index}" for index in range(1, 4)
+                ]
+                parent_ids = reviewers if stage == "node:train.design.selection" else []
                 metadata = {
                     "node_id": stage,
                     "parent_id": design_node,
+                    "parent_ids": parent_ids,
                     "label": stage.split(".")[-1].replace("-", " ").title(),
                     "kind": "training-design-review",
                     "depth": 1,
@@ -288,6 +301,7 @@ def run_benchmark_pipeline(spec, output_dir, emit):
         )
         models, winner = trained["models"], trained["winner_id"]
         predict = trained["predict"]
+        candidate_parent_ids = [node["id"] for node in trained.get("graph_nodes", [])]
         event(
             "node:train.selection",
             "running",
@@ -295,6 +309,7 @@ def run_benchmark_pipeline(spec, output_dir, emit):
                 {
                     "node_id": "node:train.selection",
                     "parent_id": "stage:train",
+                    "parent_ids": candidate_parent_ids,
                     "label": "Select candidate",
                     "kind": "model-selection",
                     "depth": 0,
@@ -311,6 +326,7 @@ def run_benchmark_pipeline(spec, output_dir, emit):
                 {
                     "node_id": "node:train.selection",
                     "parent_id": "stage:train",
+                    "parent_ids": candidate_parent_ids,
                     "label": "Select candidate",
                     "kind": "model-selection",
                     "depth": 0,
@@ -495,6 +511,8 @@ def run_benchmark_pipeline(spec, output_dir, emit):
                         "retest": {
                             "test_cards": retest_cards,
                             "findings": retest.get("findings", []),
+                            "nodes": retest.get("nodes", []),
+                            "edges": retest.get("edges", []),
                         },
                         "accepted": accepted_repair,
                         "development_brier_guard": {
@@ -557,8 +575,32 @@ def run_benchmark_pipeline(spec, output_dir, emit):
                 ),
             )
         save("repair-loop.json", repair_loop)
+        synthesis_parent_ids = sorted(
+            {node["id"] for node in diagnostics.get("nodes", [])}
+            | {
+                node["id"]
+                for node in (repair_loop.get("retest") or {}).get("nodes", [])
+            }
+        )
+
+        def synthesis_event(stage, status, detail):
+            if stage == "node:verify.synthesis":
+                metadata = {
+                    "node_id": stage,
+                    "parent_id": "stage:verify",
+                    "parent_ids": synthesis_parent_ids,
+                    "label": "Synthesize diagnostic evidence",
+                    "kind": "evidence-synthesis",
+                    "depth": 0,
+                    "status": status,
+                    "detail": detail,
+                }
+                event(stage, status, json.dumps(metadata, sort_keys=True))
+            else:
+                event(stage, status, detail)
+
         synthesis = (
-            synthesize(cards, event)
+            synthesize(cards, synthesis_event)
             if provider
             else {
                 "status": "disabled" if not ai_enabled else "unavailable",
@@ -870,19 +912,32 @@ def run_benchmark_pipeline(spec, output_dir, emit):
         ]
         synthesis_joins = (
             [
-                {"source": node["id"], "target": "node:verify.synthesis"}
-                for node in diagnostics.get("nodes", [])
+                {"source": node_id, "target": "node:verify.synthesis"}
+                for node_id in synthesis_parent_ids
             ]
             if provider
             else []
         )
-        graph = {
-            "nodes": sorted(nodes.values(), key=lambda n: n["id"]),
-            "edges": trained.get("graph_edges", [])
+        final_edges = (
+            trained.get("graph_edges", [])
             + train_joins
             + diagnostics.get("edges", [])
             + edges
-            + synthesis_joins,
+            + (repair_loop.get("retest") or {}).get("edges", [])
+            + synthesis_joins
+        )
+        unique_edges = sorted(
+            {
+                (edge["source"], edge["target"])
+                for edge in final_edges
+                if edge.get("source") and edge.get("target")
+            }
+        )
+        graph = {
+            "nodes": sorted(nodes.values(), key=lambda n: n["id"]),
+            "edges": [
+                {"source": source, "target": target} for source, target in unique_edges
+            ],
             "execution_mode": "sequential_stage_dag_with_bounded_parallel_training_and_investigation",
         }
         save("runtime-graph.json", graph)
