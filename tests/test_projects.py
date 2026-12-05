@@ -362,14 +362,36 @@ def test_direct_run_auto_project_retry_link_and_frozen_spec(tmp_path, monkeypatc
 
 def test_integrations_report_presence_only(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "do-not-return-this")
+    monkeypatch.setenv("SHISA_API_KEY", "also-do-not-return-this")
+    monkeypatch.delenv("SPACE_ID", raising=False)
     with TestClient(create_app(tmp_path)) as client:
         body = client.get("/api/v1/integrations").json()
         assert "do-not-return-this" not in str(body)
+        assert "also-do-not-return-this" not in str(body)
         assert all(x["required"] is False for x in body["integrations"])
         assert any(
             x["id"] == "openai" and x["status"] == "available"
             for x in body["integrations"]
         )
+        assert any(
+            x["id"] == "shisa" and x["status"] == "available"
+            for x in body["integrations"]
+        )
+        assert body["ai"]["cheap_provider"] == "shisa"
+        assert body["ai"]["max_calls_per_run"] == 8
+        assert body["hosting"]["provider"] == "local"
+        assert body["hosting"]["credential_required_for_local_runs"] is False
+
+
+def test_integrations_detect_hugging_face_space_without_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPACE_ID", "owner/private-space")
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    with TestClient(create_app(tmp_path)) as client:
+        body = client.get("/api/v1/integrations").json()
+    assert body["hosting"]["provider"] == "huggingface_spaces"
+    assert body["hosting"]["status"] == "running_in_space"
+    assert body["hosting"]["space_detected"] is True
+    assert "owner/private-space" not in str(body)
 
 
 def test_real_pipeline_wait_shutdown_does_not_fabricate_failed_stages(tmp_path):

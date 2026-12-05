@@ -867,19 +867,30 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
     def integrations():
         definitions = [
             (
-                "earthdata",
-                "NASA Earthdata",
-                "NASA_EARTHDATA_TOKEN",
-                "Optional Earthdata credential; live adapters are not implemented.",
-            ),
-            (
                 "openai",
                 "OpenAI",
                 "OPENAI_API_KEY",
-                "Server-side planning, parallel investigation proposals and coordinator synthesis. Enable per run; bounded calls.",
+                "One senior training shortlist selection and one evidence synthesis per enabled run. OpenAI-only deployments also use it for the one explicit brief-plan call and cheap proposals. Presence only.",
+            ),
+            (
+                "shisa",
+                "Shisa",
+                "SHISA_API_KEY",
+                "One explicit brief-plan call plus up to three parallel training-design recommendations and three investigation proposals per enabled run. Official Shisa endpoint; presence only.",
             ),
         ]
         return {
+            "hosting": {
+                "provider": "huggingface_spaces"
+                if os.environ.get("SPACE_ID", "").strip()
+                else "local",
+                "status": "running_in_space"
+                if os.environ.get("SPACE_ID", "").strip()
+                else "local_backend",
+                "space_detected": bool(os.environ.get("SPACE_ID", "").strip()),
+                "credential_required_for_local_runs": False,
+                "detail": "Hosting is identified from this server process environment; provider credentials are never returned.",
+            },
             "ai": __import__(
                 "orbitforge.agents", fromlist=["configuration"]
             ).configuration(),
