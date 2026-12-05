@@ -7,10 +7,11 @@ name = "orbitforge"
 version = "0.1.0"
 description = "A reproducible evidence-to-model factory"
 requires-python = ">=3.12"
-dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "numpy>=2,<3", "scikit-learn>=1.6,<2"]
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "numpy>=2,<3", "scikit-learn>=1.6,<2", "rasterio>=1.4,<2", "pyproj>=3.7,<4", "shapely>=2,<3", "pillow>=11,<13"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "httpx>=0.28,<1"]
+compute = ["torch>=2.7,<3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
