@@ -667,12 +667,30 @@ class Store:
             "_plan_id": row["plan_id"],
         }
 
-    def list_projects(self):
+    def list_projects(self, workspace_only=False):
+        # A launched sample and the CLI smoke checks have durable run links.
+        # Keep those records out of the project shelf without deleting history.
+        where = ""
+        params = ()
+        if workspace_only:
+            where = """WHERE EXISTS (SELECT 1 FROM requests q WHERE q.project_id=p.id)
+                       OR NOT (
+                          (p.name=? AND p.brief=?)
+                          OR (p.brief=? AND EXISTS (
+                            SELECT 1 FROM runs r WHERE r.project_id=p.id AND r.idempotency_key LIKE 'smoke-%'
+                          ))
+                       )"""
+            params = (
+                "Surface water · sample factory run",
+                "Train and verify a classifier from synthetic evidence available at the fixture issue time.",
+                "Engineering replay to test the factory pipeline",
+            )
         with self.connect() as c:
             ids = [
                 r[0]
                 for r in c.execute(
-                    "SELECT id FROM projects ORDER BY updated_at DESC LIMIT 100"
+                    f"SELECT p.id FROM projects p {where} ORDER BY p.updated_at DESC LIMIT 100",
+                    params,
                 )
             ]
         return [self.project(i) for i in ids]

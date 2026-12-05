@@ -9,6 +9,18 @@ from orbitforge.api import create_app
 from orbitforge.store import Store
 
 
+def test_workspace_shelf_keeps_user_projects_and_hides_smoke_history(tmp_path):
+    store = Store(tmp_path)
+    store.save_plan("plan", mission())
+    spec = {**mission(), "brief": "Engineering replay to test the factory pipeline"}
+    store.create_run("smoke", "plan", spec, "smoke-12345")
+    store.create_run("user", "plan", spec, "launch-12345")
+    assert len(store.list_projects()) == 2
+    shelf = store.list_projects(workspace_only=True)
+    assert [p["latest_run_id"] for p in shelf] == ["user"]
+    assert store.snapshot("smoke")["run_id"] == "smoke"
+
+
 def test_waiting_job_counts_toward_queue_capacity(tmp_path):
     store = Store(tmp_path)
     store.save_plan("plan", mission())

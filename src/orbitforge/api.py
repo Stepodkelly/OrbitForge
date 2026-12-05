@@ -686,11 +686,11 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         return project
 
     @app.get("/api/v1/projects")
-    def list_projects():
+    def list_projects(workspace_only: bool = False):
         return {
             "projects": [
                 {k: v for k, v in p.items() if k != "_plan_id"}
-                for p in store.list_projects()
+                for p in store.list_projects(workspace_only=workspace_only)
             ]
         }
 

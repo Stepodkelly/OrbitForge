@@ -289,7 +289,7 @@ function App() {
       request<{ status: string; worker: string }>("/health"),
       request<{ recipes: Recipe[] }>("/recipes"),
       request<{ runs: Run[] }>("/runs"),
-      request<{ projects: Project[] }>("/projects"),
+      request<{ projects: Project[] }>("/projects?workspace_only=true"),
     ])
       .then(([h, rr, rs, ps]) => {
         setHealth(
@@ -332,11 +332,15 @@ function App() {
     if (project) return;
     let alive = true;
     const update = () =>
-      request<{ projects: Project[] }>("/projects")
+      request<{ projects: Project[] }>("/projects?workspace_only=true")
         .then((data) => {
           if (alive) {
             setProjects(data.projects);
-            setPreviewId((id) => id || data.projects[0]?.project_id || "");
+            setPreviewId((id) =>
+              data.projects.some((p) => p.project_id === id)
+                ? id
+                : data.projects[0]?.project_id || "",
+            );
           }
         })
         .catch((e) => {
@@ -673,7 +677,9 @@ function App() {
     "queued";
 
   async function refreshProjects() {
-    const data = await request<{ projects: Project[] }>("/projects");
+    const data = await request<{ projects: Project[] }>(
+      "/projects?workspace_only=true",
+    );
     setProjects(data.projects);
   }
   function hydrate(p: Project) {
@@ -714,6 +720,7 @@ function App() {
     if (hydrateForm) hydrate(p);
   }
   async function openProject(p: Project, runId?: string, push = true) {
+    setPreviewId(p.project_id);
     if (push)
       window.history.pushState(
         {},

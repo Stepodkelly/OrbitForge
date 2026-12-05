@@ -43,6 +43,9 @@ export function FactoryHome({
     preview?.runs[0] ||
     null;
   const run = projectWorkflow(preview, latestRun);
+  const builtProjects = projects.filter((p) =>
+    p.runs.some((r) => r.result_available),
+  );
   const progress = run ? run.completed_stages / run.total_stages : 0;
   return (
     <main className="factory-home">
@@ -225,17 +228,17 @@ export function FactoryHome({
       <section className="factory-projects" id="projects">
         <div className="section-heading">
           <div>
-            <span className="eyebrow">YOUR WORK IN ORBIT</span>
-            <h2>Projects</h2>
+            <span className="eyebrow">PROJECTS</span>
+            <h2>Factory runs with outputs</h2>
           </div>
           <span className="muted">
-            {projects.length} saved{" "}
-            {projects.length === 1 ? "project" : "projects"}
+            {builtProjects.length}{" "}
+            {builtProjects.length === 1 ? "workspace" : "workspaces"}
           </span>
         </div>
-        {projects.length ? (
+        {builtProjects.length ? (
           <div className="project-card-grid">
-            {projects.slice(0, 12).map((p) => (
+            {builtProjects.slice(0, 12).map((p) => (
               <button
                 key={p.project_id}
                 className="project-card"
@@ -268,10 +271,10 @@ export function FactoryHome({
         ) : (
           <div className="project-empty">
             <span>✦</span>
-            <h3>Your next idea starts here.</h3>
+            <h3>Your first completed run will appear here.</h3>
             <p>
-              Create a project. The coordinator will ask for the direction or
-              inputs it needs.
+              Drafts and active runs are available in the project selector
+              above.
             </p>
           </div>
         )}
