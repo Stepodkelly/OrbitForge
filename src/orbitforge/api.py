@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from . import __version__
 from . import amboseli_pipeline as amboseli_workflow
+from . import amboseli_trained_pipeline as trained_workflow
 from .store import Store, STAGES
 from .worker import Worker
 
@@ -512,12 +513,7 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
             )
         return store.snapshot(rid)
 
-    @app.post("/api/workflows/amboseli/runs", status_code=202)
-    @app.post("/api/v1/workflows/amboseli/runs", status_code=202)
-    def launch_amboseli(
-        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    ):
-        workflow = amboseli_workflow
+    def launch_registered_workflow(workflow, idempotency_key):
         if idempotency_key and len(idempotency_key) > 200:
             raise api_error("invalid_idempotency_key", "Idempotency-Key is too long")
         store.ensure_registered_project(
@@ -525,6 +521,20 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         )
         snap = create_run(RunRequest(project_id=workflow.PROJECT_ID), idempotency_key)
         return {"project_id": snap["project_id"], "run_id": snap["run_id"]}
+
+    @app.post("/api/workflows/amboseli/runs", status_code=202)
+    @app.post("/api/v1/workflows/amboseli/runs", status_code=202)
+    def launch_amboseli(
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        return launch_registered_workflow(amboseli_workflow, idempotency_key)
+
+    @app.post("/api/workflows/amboseli-trained/runs", status_code=202)
+    @app.post("/api/v1/workflows/amboseli-trained/runs", status_code=202)
+    def launch_trained_amboseli(
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        return launch_registered_workflow(trained_workflow, idempotency_key)
 
     @app.get("/api/v1/runs")
     def runs():
@@ -579,9 +589,12 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
     @app.get("/api/runs/{rid}/road-exposure")
     @app.get("/api/v1/runs/{rid}/road-exposure")
     def road_exposure(rid: str):
-        workflow = amboseli_workflow
         snap = get_run(rid)
-        if snap["spec"].get("recipe_id") != workflow.RECIPE_ID:
+        workflow = {
+            amboseli_workflow.RECIPE_ID: amboseli_workflow,
+            trained_workflow.RECIPE_ID: trained_workflow,
+        }.get(snap["spec"].get("recipe_id"))
+        if workflow is None:
             raise api_error(
                 "road_exposure_not_found",
                 "Run has no road exposure workflow",
@@ -606,6 +619,22 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
             "Released road exposure failed integrity verification",
             status=500,
         )
+
+        def verified_output(metadata, filename):
+            path = (result_path.parent / filename).resolve()
+            if (
+                metadata.get("filename") != filename
+                or metadata not in result["artifacts"]
+                or not path.is_relative_to(result_path.parent.resolve())
+            ):
+                raise invalid
+            raw = path.read_bytes()
+            if len(raw) != metadata.get("size_bytes") or hashlib.sha256(
+                raw
+            ).hexdigest() != metadata.get("sha256"):
+                raise invalid
+            return raw
+
         try:
             result = json.loads(result_path.read_text(encoding="utf-8"))
             release = result["release"]
@@ -615,20 +644,29 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
                     "Run did not release road exposure",
                     status=409,
                 )
-            metadata = release["artifact"]
-            path = (result_path.parent / workflow.ARTIFACT_NAME).resolve()
-            if not path.is_relative_to(result_path.parent.resolve()):
-                raise invalid
-            raw = path.read_bytes()
+            raw = verified_output(release["artifact"], workflow.ARTIFACT_NAME)
             payload = json.loads(raw)
-            if (
-                metadata.get("filename") != workflow.ARTIFACT_NAME
-                or metadata not in result["artifacts"]
-                or len(raw) != metadata.get("size_bytes")
-                or hashlib.sha256(raw).hexdigest() != metadata.get("sha256")
-                or not workflow.release_metadata_is_valid(payload, rid)
-            ):
+            if not workflow.release_metadata_is_valid(payload, rid):
                 raise invalid
+            if workflow is trained_workflow:
+                model = payload["model"]
+                model_entry = next(
+                    (
+                        entry
+                        for entry in result["artifacts"]
+                        if entry["filename"] == model["filename"]
+                    ),
+                    None,
+                )
+                if (
+                    model_entry is None
+                    or model["id"] != release["model_id"]
+                    or model["sha256"] != release["model_sha256"]
+                    or model_entry["sha256"] != model["sha256"]
+                    or release["benchmark_decision"] != "benchmark_pass"
+                ):
+                    raise invalid
+                verified_output(model_entry, model["filename"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise invalid
         return Response(
@@ -822,7 +860,7 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         p = store.project(project_id)
         if not p:
             raise api_error("project_not_found", "Project does not exist", status=404)
-        if project_id == amboseli_workflow.PROJECT_ID:
+        if project_id in {amboseli_workflow.PROJECT_ID, trained_workflow.PROJECT_ID}:
             raise api_error(
                 "registered_workflow",
                 "Launch the registered Amboseli workflow directly",

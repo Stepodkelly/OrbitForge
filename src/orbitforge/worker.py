@@ -5,6 +5,7 @@ import json, logging, threading, time
 from pathlib import Path
 from .store import Store, STAGES
 from .amboseli_pipeline import RECIPE_ID
+from .amboseli_trained_pipeline import RECIPE_ID as TRAINED_RECIPE_ID
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +116,11 @@ class Worker:
 
                 enriched["_run_id"] = rid
                 result = run_amboseli_pipeline(enriched, out, emit)
+            elif spec.get("recipe_id") == TRAINED_RECIPE_ID:
+                from .amboseli_trained_pipeline import run_trained_road_pipeline
+
+                enriched["_run_id"] = rid
+                result = run_trained_road_pipeline(enriched, out, emit)
             else:
                 result = run_pipeline(enriched, out, emit)
             path = out / "result.json"

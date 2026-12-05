@@ -365,6 +365,8 @@ class Store:
             if spec.get("recipe_id") == "custom-csv"
             else "public_road_exposure_replay"
             if spec.get("recipe_id") == "amboseli-road-exposure"
+            else "public_trained_road_exposure"
+            if spec.get("recipe_id") == "amboseli-trained-roads"
             else "synthetic_fixture",
             "status": r["status"],
             "created_at": r["created_at"],
