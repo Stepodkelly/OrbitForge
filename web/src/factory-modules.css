@@ -429,22 +429,28 @@
   z-index: 70;
   inset: 0;
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
+  align-items: center;
+  padding: 18px;
   background: #030711bd;
   backdrop-filter: blur(4px);
   animation: fm-fade 0.16s ease-out;
 }
 .fm-detail {
-  width: min(540px, 100%);
+  width: 100%;
   height: 100%;
-  overflow: auto;
-  padding: 27px 27px 20px;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 28px 16px;
   color: #eef3fd;
-  border-left: 1px solid #35415a;
+  border: 1px solid #35415a;
+  border-radius: 18px;
   background:
     radial-gradient(ellipse at 78% 3%, #1c2946 0, transparent 34%), #0d1626;
   box-shadow: -20px 0 60px #0007;
-  animation: fm-slide 0.22s ease-out;
+  animation: fm-fade 0.18s ease-out;
 }
 .fm-detail-inline {
   width: 100%;
@@ -464,6 +470,74 @@
   display: flex;
   align-items: center;
   gap: 15px;
+  flex: none;
+}
+.fm-workspace-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 24px;
+  flex: 1;
+  min-height: 0;
+}
+.fm-workspace-inspector {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 10px 15px 22px;
+  border-left: 1px solid #26364e;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: #435773 transparent;
+}
+.fm-workspace-inspector > .fm-detail-section:first-child {
+  margin-top: 0;
+}
+.fm-detail-inline .fm-workspace-body {
+  flex: none;
+  height: clamp(500px, 70dvh, 900px);
+}
+.fm-motion-control {
+  flex: none;
+  padding: 9px 12px;
+  border: 1px solid #344a65;
+  border-radius: 8px;
+  background: #101e31;
+  color: #b5d8e5;
+  font: 10px var(--mono, ui-monospace, monospace);
+}
+.fm-motion-control:hover {
+  border-color: #72e5f2;
+  color: #d4faff;
+}
+.fm-graph-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 17px 20px;
+  flex: none;
+  border-bottom: 1px solid #2c3d55;
+}
+.fm-graph-heading > span {
+  color: #a2c4da;
+  font: 10px var(--mono, ui-monospace, monospace);
+  letter-spacing: 1.5px;
+}
+.fm-graph-heading small {
+  color: #899db7;
+  font-size: 11px;
+}
+.fm-branch-graph.has-orbit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 14px;
+}
+.fm-detail-footer {
+  flex: none;
 }
 .fm-detail-orbit {
   width: 48px;
@@ -1252,7 +1326,7 @@
   color: #a8c0ce;
   margin-top: 7px;
 }
-.fm-branch-graph.has-orbit > :not(.fm-orbit-graph) {
+.fm-branch-graph.has-orbit > :not(.fm-orbit-graph):not(.fm-graph-heading) {
   display: none;
 }
 .fm-orbit-graph {
@@ -1268,6 +1342,14 @@
   border-radius: 10px;
   background: linear-gradient(145deg, #101b2b, #0a1220);
 }
+.has-orbit > .fm-orbit-graph {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+}
 .fm-orbit-graph:focus-visible {
   outline: 2px solid #72e5f2;
   outline-offset: 2px;
@@ -1275,7 +1357,7 @@
 .fm-orbit-canvas {
   position: relative;
   width: max(100%, var(--orbit-width, 600px));
-  height: var(--orbit-height, 340px);
+  height: max(100%, var(--orbit-height, 340px));
   min-height: var(--orbit-height, 340px);
   background: radial-gradient(ellipse at 50% 48%, #1b2a456e, transparent 60%);
 }
@@ -1288,6 +1370,50 @@
   background-size: 47px 47px;
   mask-image: radial-gradient(ellipse, #000, transparent 78%);
   pointer-events: none;
+  animation: constellation-twinkle 7s ease-in-out infinite alternate;
+}
+.fm-orbit-canvas::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 4%;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 28% 35%, #7465c628, transparent 46%),
+    radial-gradient(ellipse at 74% 65%, #2d9cbb22, transparent 43%);
+  animation: constellation-nebula 28s ease-in-out infinite alternate;
+}
+.fm-orbit-lines {
+  z-index: 1;
+}
+.fm-orbit-root,
+.fm-orbit-join,
+.fm-orbit-mode,
+.fm-orbit-selection {
+  z-index: 2;
+}
+@keyframes constellation-twinkle {
+  from {
+    opacity: 0.14;
+  }
+  to {
+    opacity: 0.4;
+  }
+}
+@keyframes constellation-nebula {
+  from {
+    opacity: 0.5;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+.fm-motion-paused .fm-orbit-canvas::before,
+.fm-motion-paused .fm-orbit-canvas::after,
+.fm-motion-paused .fm-orbit-canvas * {
+  animation-play-state: paused !important;
 }
 .fm-orbit-lines {
   position: absolute;
@@ -1607,5 +1733,146 @@
   }
   .fm-module-number {
     max-width: 45%;
+  }
+}
+
+/* The constellation is the workspace; records occupy its supporting rail. */
+.fm-detail-status {
+  flex: none;
+}
+@media (min-width: 1600px) {
+  .fm-workspace-body {
+    grid-template-columns: minmax(0, 1fr) 370px;
+    gap: 28px;
+  }
+  .fm-planet-node {
+    width: 176px;
+    min-width: 176px;
+    padding: 8px;
+    gap: 9px;
+    border-radius: 32px;
+  }
+  .fm-planet {
+    width: 42px;
+    height: 42px;
+  }
+  .fm-planet b {
+    font-size: 14px;
+  }
+  .fm-planet-node > span strong {
+    font-size: 12px;
+    max-width: 108px;
+  }
+  .fm-planet-node > span small {
+    font-size: 10px;
+  }
+  .fm-orbit-root {
+    padding: 10px 18px;
+    border-radius: 30px;
+  }
+  .fm-orbit-root b {
+    font-size: 13px;
+  }
+  .fm-orbit-root small {
+    font-size: 11px;
+  }
+  .fm-planet-core {
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+  }
+  .fm-orbit-join {
+    padding: 10px 18px;
+    font-size: 12px;
+    border-radius: 25px;
+  }
+  .fm-orbit-mode {
+    left: 22px;
+    bottom: 18px;
+  }
+  .fm-orbit-mode span {
+    font-size: 11px;
+  }
+  .fm-orbit-mode small {
+    font-size: 10px;
+  }
+}
+@media (max-width: 1279px) {
+  .fm-workspace-body {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    gap: 20px;
+  }
+  .fm-workspace-inspector {
+    overflow: visible;
+    flex: none;
+    padding: 4px;
+    border-left: none;
+  }
+  .fm-workspace-body > .fm-branch-graph.has-orbit {
+    flex: none;
+    height: clamp(420px, 62dvh, 760px);
+  }
+  .fm-detail-inline .fm-workspace-body {
+    height: auto;
+    overflow: visible;
+  }
+}
+@media (max-width: 650px) {
+  .fm-detail-backdrop {
+    padding: 7px;
+  }
+  .fm-detail {
+    padding: 16px 12px 10px;
+    border-radius: 12px;
+  }
+  .fm-detail-header {
+    gap: 9px;
+  }
+  .fm-detail-heading h2 {
+    font-size: 22px;
+  }
+  .fm-detail-heading p {
+    font-size: 11px;
+  }
+  .fm-detail-orbit {
+    width: 36px;
+    height: 36px;
+    font-size: 16px;
+  }
+  .fm-motion-control {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    font-size: 0;
+  }
+  .fm-motion-control::before {
+    content: "Ⅱ";
+    font-size: 13px;
+  }
+  .fm-motion-control[aria-pressed="true"]::before {
+    content: "▶";
+  }
+  .fm-graph-heading {
+    padding: 12px;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .fm-graph-heading > span {
+    font-size: 9px;
+  }
+  .fm-graph-heading small {
+    font-size: 10px;
+  }
+  .fm-workspace-body > .fm-branch-graph.has-orbit {
+    height: max(390px, 56dvh);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fm-orbit-canvas::before,
+  .fm-orbit-canvas::after {
+    animation: none !important;
   }
 }

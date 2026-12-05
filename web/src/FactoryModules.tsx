@@ -357,6 +357,7 @@ function RuntimeOrbitGraph({
   selected,
   onSelect,
   mode,
+  title,
 }: {
   nodes: RuntimeNode[];
   edges: RuntimeEdge[];
@@ -366,7 +367,20 @@ function RuntimeOrbitGraph({
   selected: string | null;
   onSelect: (id: string) => void;
   mode?: string;
+  title: string;
 }) {
+  const graphRef = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
+  useEffect(() => {
+    const element = graphRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) =>
+      setAvailableWidth(Math.round(entry.contentRect.width)),
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const compact = availableWidth > 0 && availableWidth < 560;
   const positions = new Map<string, { x: number; y: number }>();
   const parents = new Map<string, string[]>();
   edges.forEach((e) =>
@@ -396,23 +410,34 @@ function RuntimeOrbitGraph({
     1,
     ...Array.from(levels.values(), (row) => row.length),
   );
-  const canvasWidth = Math.max(600, 180 + widestLevel * 160);
-  const maxDepth = Math.max(0, ...depths.values());
+  const canvasWidth = availableWidth || Math.max(600, 180 + widestLevel * 160);
   const nodeTop = 112,
-    levelGap = 112,
-    joinY = nodeTop + (maxDepth + 1) * levelGap;
+    levelGap = 112;
+  let levelTop = nodeTop;
+  [...levels.entries()]
+    .sort(([a], [b]) => a - b)
+    .forEach(([, row]) => {
+      const columns = Math.min(
+        row.length,
+        Math.max(1, Math.floor(canvasWidth / 160)),
+      );
+      row.forEach((node, index) => {
+        const line = Math.floor(index / columns);
+        const countInLine = Math.min(columns, row.length - line * columns);
+        positions.set(node.id, {
+          x:
+            countInLine === 1
+              ? canvasWidth / 2
+              : (compact ? 80 : 90) +
+                ((index % columns) * (canvasWidth - (compact ? 160 : 180))) /
+                  (countInLine - 1),
+          y: levelTop + line * levelGap,
+        });
+      });
+      levelTop += Math.ceil(row.length / columns) * levelGap;
+    });
+  const joinY = levelTop;
   const canvasHeight = Math.max(340, joinY + 68);
-  levels.forEach((row, depth) =>
-    row.forEach((node, index) =>
-      positions.set(node.id, {
-        x:
-          row.length === 1
-            ? canvasWidth / 2
-            : 90 + (index * (canvasWidth - 180)) / (row.length - 1),
-        y: nodeTop + depth * levelGap,
-      }),
-    ),
-  );
   const incoming = new Set(edges.map((e) => e.target)),
     outgoing = new Set(edges.map((e) => e.source));
   const roots = nodes.filter((n) => !incoming.has(n.id)),
@@ -447,6 +472,7 @@ function RuntimeOrbitGraph({
   const concurrent = peak > 1;
   return (
     <div
+      ref={graphRef}
       className="fm-orbit-graph"
       role="region"
       tabIndex={0}
@@ -489,8 +515,8 @@ function RuntimeOrbitGraph({
                 key={`ring-${n.id}`}
                 cx={p.x}
                 cy={p.y}
-                rx="54"
-                ry="21"
+                rx={compact ? 74 : 104}
+                ry={compact ? 24 : 36}
                 transform={`rotate(-16 ${p.x} ${p.y})`}
                 className="fm-planet-orbit"
               />
@@ -499,15 +525,14 @@ function RuntimeOrbitGraph({
         </svg>
         <div
           className="fm-orbit-root"
-          style={{ left: rootPos.x, top: rootPos.y }}
+          style={{
+            left: `${(rootPos.x / canvasWidth) * 100}%`,
+            top: `${(rootPos.y / canvasHeight) * 100}%`,
+          }}
         >
           <span className="fm-planet-core">✦</span>
           <span>
-            <b>
-              {concurrentMode(mode)
-                ? "Concurrent candidate set"
-                : "Factory input"}
-            </b>
+            <b>{title} workflow</b>
             <small>
               {concurrent
                 ? `${peak} tasks overlapped · ${active.length} active now`
@@ -528,7 +553,10 @@ function RuntimeOrbitGraph({
               aria-label={`${n.label}: ${statusLabel(state)}. Select runtime node.`}
               title={`${n.label} · ${statusLabel(state)}`}
               className={`fm-planet-node ${state} ${selected === n.id ? "selected" : ""}`}
-              style={{ left: p.x, top: p.y }}
+              style={{
+                left: `${(p.x / canvasWidth) * 100}%`,
+                top: `${(p.y / canvasHeight) * 100}%`,
+              }}
               onClick={() => onSelect(n.id)}
             >
               <i
@@ -561,7 +589,10 @@ function RuntimeOrbitGraph({
         {nodes.length > 1 && (
           <div
             className={`fm-orbit-join ${nodes.some((n) => states.get(n.id) === "failed") ? "failed" : ""}`}
-            style={{ left: joinPos.x, top: joinPos.y }}
+            style={{
+              left: `${(joinPos.x / canvasWidth) * 100}%`,
+              top: `${(joinPos.y / canvasHeight) * 100}%`,
+            }}
           >
             <b>◇</b>
             <span>Join / recorded outputs</span>
@@ -573,7 +604,7 @@ function RuntimeOrbitGraph({
               ? "Observed concurrent execution"
               : concurrentMode(mode)
                 ? "Declared concurrent · not observed"
-                : "Sequential runtime"}
+                : "Recorded dependencies"}
           </span>
           <small>
             {nodes.length} runtime nodes · {edges.length} persisted edges
@@ -812,6 +843,7 @@ export function ModuleDetail({
   onClose?: () => void;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const [motionPaused, setMotionPaused] = useState(false);
   const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
   const [selectedRuntimeNode, setSelectedRuntimeNode] = useState<string | null>(
     null,
@@ -954,7 +986,7 @@ export function ModuleDetail({
       }
     >
       <aside
-        className="fm-detail"
+        className={`fm-detail ${motionPaused ? "fm-motion-paused" : ""}`}
         role={onClose ? "dialog" : "region"}
         aria-modal={onClose ? true : undefined}
         aria-labelledby="fm-detail-title"
@@ -968,6 +1000,19 @@ export function ModuleDetail({
             <h2 id="fm-detail-title">{module.title}</h2>
             <p>{module.subtitle}</p>
           </div>
+          <button
+            className="fm-motion-control"
+            type="button"
+            aria-pressed={motionPaused}
+            onClick={() => setMotionPaused((value) => !value)}
+            aria-label={
+              motionPaused
+                ? "Resume workspace motion"
+                : "Pause workspace motion"
+            }
+          >
+            {motionPaused ? "▶ Resume motion" : "Ⅱ Pause motion"}
+          </button>
           {onClose && (
             <button
               ref={closeRef}
@@ -999,369 +1044,393 @@ export function ModuleDetail({
             Dependency paths · overlap only from persisted node events
           </span>
         </div>
-        <div
-          className="fm-branch-graph has-orbit"
-          aria-label={`${module.title} branch graph`}
-        >
-          <RuntimeOrbitGraph
-            nodes={orbitNodes}
-            edges={orbitEdges}
-            states={orbitStates}
-            peak={runtime.peak}
-            active={runtime.active}
-            selected={selectedRuntimeNode}
-            onSelect={setSelectedRuntimeNode}
-            mode={recordedGraph?.execution_mode}
-          />
-          <div className={`fm-branch-root ${state}`}>
-            <b>{module.title}</b>
-            <small>
-              {module.stages.map((id) => stageDetail(run, id)).join(" → ")}
-            </small>
-          </div>
-          <div className="fm-branch-stem" />
-          <div className="fm-branch-list">
-            {module.branches.map((label, i) => {
-              const status = branchOutputState(module, i, result, events);
-              return (
-                <button
-                  type="button"
-                  aria-pressed={selectedBranch === i}
-                  className={`fm-branch ${status} ${selectedBranch === i ? "is-selected" : ""}`}
-                  key={label}
-                  onClick={() => setSelectedBranch(i)}
-                >
-                  <span className="fm-branch-dot">
-                    {status === "succeeded"
-                      ? "✓"
-                      : status === "failed"
-                        ? "!"
-                        : "·"}
-                  </span>
-                  <span>
-                    <b>{label}</b>
-                    <small>
-                      {status === "queued"
-                        ? "Planned output · awaiting persisted result"
-                        : statusLabel(status) + " · recorded output"}
-                    </small>
-                  </span>
-                  <em>{statusLabel(status)}</em>
-                </button>
-              );
-            })}
-          </div>
-          <div className="fm-merge-lines" aria-hidden="true" />
-          <div className={`fm-merge-node ${state}`}>
-            <span>◇</span>
-            <div>
-              <b>
-                {
-                  (
-                    {
-                      planning: "Validated specification",
-                      evidence: "Aligned evidence",
-                      datasets: "Frozen dataset manifest",
-                      training: "Comparable predictions",
-                      testing: "Recorded test bundle",
-                      release: "Versioned decision",
-                    } as Record<string, string>
-                  )[module.id]
-                }
-              </b>
+        <div className="fm-workspace-body">
+          <div
+            className="fm-branch-graph has-orbit"
+            aria-label={`${module.title} branch graph`}
+          >
+            <div className="fm-graph-heading">
+              <span>WORKFLOW CONSTELLATION</span>
+              <small>Select a planet to inspect its work</small>
+            </div>
+            <RuntimeOrbitGraph
+              title={module.title}
+              nodes={orbitNodes}
+              edges={orbitEdges}
+              states={orbitStates}
+              peak={runtime.peak}
+              active={runtime.active}
+              selected={selectedRuntimeNode}
+              onSelect={setSelectedRuntimeNode}
+              mode={
+                runtime.nodes.length ? recordedGraph?.execution_mode : undefined
+              }
+            />
+            <div className={`fm-branch-root ${state}`}>
+              <b>{module.title}</b>
               <small>
-                {state === "succeeded"
-                  ? "Output recorded; branch findings retained"
-                  : state === "failed"
-                    ? "Blocked by recorded failure"
-                    : state === "waiting"
-                      ? "Waiting for required input"
-                      : "Branches meet here when this module completes"}
+                {module.stages.map((id) => stageDetail(run, id)).join(" → ")}
               </small>
             </div>
-          </div>
-          {selectedBranch !== null && (
-            <div className="fm-node-selection" role="status">
-              <b>{module.branches[selectedBranch]}</b>
-              <p>
-                {module.id === "testing" && cards[selectedBranch]
-                  ? cards[selectedBranch].detail
-                  : module.id === "training" && models[selectedBranch]
-                    ? `${models[selectedBranch].name} · ${models[selectedBranch].n_evaluation} shared evaluation rows · Brier ${models[selectedBranch].brier?.toFixed(4) ?? "unavailable"}`
-                    : module.id === "release" && release
-                      ? release.reason
-                      : "This node represents a data path/output. Detailed module execution is recorded below; it is not an independently timed agent."}
-              </p>
-            </div>
-          )}
-          <small className="fm-branch-caption">
-            Branch relationships describe work and outputs; they do not assert
-            concurrent execution.
-          </small>
-        </div>
-        <div className="fm-detail-section">
-          <span className="fm-eyebrow">PERSISTED STAGE RECORDS</span>
-          {relevant.length ? (
-            relevant.map((s) => (
-              <div
-                className={`fm-stage-record ${s.status || "queued"}`}
-                key={s.id}
-              >
-                <span className="fm-record-icon">
-                  {s.status === "succeeded"
-                    ? "✓"
-                    : s.status === "failed"
-                      ? "!"
-                      : s.status === "running"
-                        ? "◌"
-                        : s.status === "waiting_for_input"
-                          ? "Ⅱ"
+            <div className="fm-branch-stem" />
+            <div className="fm-branch-list">
+              {module.branches.map((label, i) => {
+                const status = branchOutputState(module, i, result, events);
+                return (
+                  <button
+                    type="button"
+                    aria-pressed={selectedBranch === i}
+                    className={`fm-branch ${status} ${selectedBranch === i ? "is-selected" : ""}`}
+                    key={label}
+                    onClick={() => setSelectedBranch(i)}
+                  >
+                    <span className="fm-branch-dot">
+                      {status === "succeeded"
+                        ? "✓"
+                        : status === "failed"
+                          ? "!"
                           : "·"}
-                </span>
-                <div>
-                  <b>{s.name}</b>
-                  <small>
-                    <code>{s.id}</code> · {statusLabel(s.status || "queued")}
-                  </small>
-                  {s.detail && <p>{s.detail}</p>}
-                  {s.status === "failed" && (
-                    <p className="fm-error-copy">
-                      {typeof s.error === "string"
-                        ? s.error
-                        : "Failure is recorded on this stage."}
-                    </p>
-                  )}
-                </div>
-                <time>{formatTime(s.finished_at || s.started_at)}</time>
-              </div>
-            ))
-          ) : (
-            <p className="fm-empty">
-              No run stages have been persisted yet. Configure the mission to
-              create its plan.
-            </p>
-          )}
-        </div>
-        {module.id === "datasets" && dataset && (
-          <div className="fm-detail-section">
-            <span className="fm-eyebrow">FROZEN DATASET</span>
-            <div className="fm-output-grid">
-              <div>
-                <b>{dataset.row_count ?? "—"}</b>
-                <small>ROWS</small>
-              </div>
+                    </span>
+                    <span>
+                      <b>{label}</b>
+                      <small>
+                        {status === "queued"
+                          ? "Planned output · awaiting persisted result"
+                          : statusLabel(status) + " · recorded output"}
+                      </small>
+                    </span>
+                    <em>{statusLabel(status)}</em>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="fm-merge-lines" aria-hidden="true" />
+            <div className={`fm-merge-node ${state}`}>
+              <span>◇</span>
               <div>
                 <b>
-                  {Object.values(dataset.split_counts || {}).reduce(
-                    (a, b) => a + b,
-                    0,
-                  ) || "—"}
+                  {
+                    (
+                      {
+                        planning: "Validated specification",
+                        evidence: "Aligned evidence",
+                        datasets: "Frozen dataset manifest",
+                        training: "Comparable predictions",
+                        testing: "Recorded test bundle",
+                        release: "Versioned decision",
+                      } as Record<string, string>
+                    )[module.id]
+                  }
                 </b>
-                <small>SPLIT EXAMPLES</small>
-              </div>
-              <div className="fm-output-wide">
-                <b>{dataset.source_kind || "Source not available"}</b>
                 <small>
-                  PROVENANCE · {dataset.sha256 || "checksum unavailable"}
+                  {state === "succeeded"
+                    ? "Output recorded; branch findings retained"
+                    : state === "failed"
+                      ? "Blocked by recorded failure"
+                      : state === "waiting"
+                        ? "Waiting for required input"
+                        : "Branches meet here when this module completes"}
                 </small>
               </div>
             </div>
-            <p className="fm-fineprint">
-              {dataset.limitations?.join(" · ") ||
-                "Dataset metadata comes from this run result."}
-            </p>
-          </div>
-        )}
-        {module.id === "training" && (
-          <div className="fm-detail-section">
-            <span className="fm-eyebrow">MEASURED CANDIDATES</span>
-            {models.length ? (
-              models.map((m) => (
-                <div className="fm-output-row" key={m.id}>
-                  <span>
-                    <b>{m.name}</b>
-                    <small>{m.n_evaluation} evaluation examples</small>
-                  </span>
-                  <span>
-                    <small>BRIER</small>
-                    <b>
-                      {m.brier == null ? "Not available" : m.brier.toFixed(3)}
-                    </b>
-                  </span>
-                  <span>
-                    <small>ACCURACY</small>
-                    <b>
-                      {m.accuracy == null
-                        ? "Not available"
-                        : m.accuracy.toFixed(3)}
-                    </b>
-                  </span>
-                </div>
-              ))
-            ) : (
-              <p className="fm-empty">
-                Candidate metrics are available after persisted model output is
-                written.
-              </p>
+            {selectedBranch !== null && (
+              <div className="fm-node-selection" role="status">
+                <b>{module.branches[selectedBranch]}</b>
+                <p>
+                  {module.id === "testing" && cards[selectedBranch]
+                    ? cards[selectedBranch].detail
+                    : module.id === "training" && models[selectedBranch]
+                      ? `${models[selectedBranch].name} · ${models[selectedBranch].n_evaluation} shared evaluation rows · Brier ${models[selectedBranch].brier?.toFixed(4) ?? "unavailable"}`
+                      : module.id === "release" && release
+                        ? release.reason
+                        : "This node represents a data path/output. Detailed module execution is recorded below; it is not an independently timed agent."}
+                </p>
+              </div>
             )}
+            <small className="fm-branch-caption">
+              Branch relationships describe work and outputs; they do not assert
+              concurrent execution.
+            </small>
           </div>
-        )}
-        {module.id === "testing" && (
-          <div className="fm-detail-section">
-            <span className="fm-eyebrow">TEST CARDS · RECORDED FINDINGS</span>
-            {cards.length ? (
-              cards.map((c) => (
-                <div className={`fm-test-row ${c.status}`} key={c.id}>
-                  <span className={`fm-test-symbol ${c.status}`}>
-                    {c.status === "pass"
-                      ? "✓"
-                      : c.status === "fail"
-                        ? "!"
-                        : "·"}
-                  </span>
-                  <span>
-                    <b>{c.name}</b>
-                    <small>{c.detail}</small>
-                    <code>{c.reproduction_command}</code>
-                  </span>
-                  <span className="fm-test-measure">
-                    <b>
-                      {c.value == null ? "Not available" : c.value.toFixed(3)}
-                    </b>
-                    <small>
-                      {c.metric} · n={c.sample_count}
-                    </small>
-                  </span>
-                </div>
-              ))
-            ) : (
-              <p className="fm-empty">
-                Measured blind spot checks appear when verification output is
-                persisted.
-              </p>
-            )}
-          </div>
-        )}
-        {module.id === "release" && (
-          <div className="fm-detail-section">
-            <span className="fm-eyebrow">RELEASE DECISION</span>
-            {release ? (
-              <>
-                <div className={`fm-release-decision ${release.decision}`}>
-                  {release.decision.replaceAll("_", " ")}
-                </div>
-                <p>{release.reason}</p>
-                <div className="fm-gates">
-                  {release.gates.map((g) => (
-                    <div key={g.name}>
-                      <i className={g.status}>
-                        {g.status === "pass"
-                          ? "✓"
-                          : g.status === "fail"
-                            ? "!"
-                            : "·"}
-                      </i>
-                      <span>
-                        <b>{g.name}</b>
-                        <small>{g.detail}</small>
-                      </span>
-                      <em>{g.status}</em>
+          <div
+            className="fm-workspace-inspector"
+            aria-label={`${module.title} records and findings`}
+          >
+            <div className="fm-detail-section">
+              <span className="fm-eyebrow">PERSISTED STAGE RECORDS</span>
+              {relevant.length ? (
+                relevant.map((s) => (
+                  <div
+                    className={`fm-stage-record ${s.status || "queued"}`}
+                    key={s.id}
+                  >
+                    <span className="fm-record-icon">
+                      {s.status === "succeeded"
+                        ? "✓"
+                        : s.status === "failed"
+                          ? "!"
+                          : s.status === "running"
+                            ? "◌"
+                            : s.status === "waiting_for_input"
+                              ? "Ⅱ"
+                              : "·"}
+                    </span>
+                    <div>
+                      <b>{s.name}</b>
+                      <small>
+                        <code>{s.id}</code> ·{" "}
+                        {statusLabel(s.status || "queued")}
+                      </small>
+                      {s.detail && <p>{s.detail}</p>}
+                      {s.status === "failed" && (
+                        <p className="fm-error-copy">
+                          {typeof s.error === "string"
+                            ? s.error
+                            : "Failure is recorded on this stage."}
+                        </p>
+                      )}
                     </div>
-                  ))}
+                    <time>{formatTime(s.finished_at || s.started_at)}</time>
+                  </div>
+                ))
+              ) : (
+                <p className="fm-empty">
+                  No run stages have been persisted yet. Configure the mission
+                  to create its plan.
+                </p>
+              )}
+            </div>
+            {module.id === "datasets" && dataset && (
+              <div className="fm-detail-section">
+                <span className="fm-eyebrow">FROZEN DATASET</span>
+                <div className="fm-output-grid">
+                  <div>
+                    <b>{dataset.row_count ?? "—"}</b>
+                    <small>ROWS</small>
+                  </div>
+                  <div>
+                    <b>
+                      {Object.values(dataset.split_counts || {}).reduce(
+                        (a, b) => a + b,
+                        0,
+                      ) || "—"}
+                    </b>
+                    <small>SPLIT EXAMPLES</small>
+                  </div>
+                  <div className="fm-output-wide">
+                    <b>{dataset.source_kind || "Source not available"}</b>
+                    <small>
+                      PROVENANCE · {dataset.sha256 || "checksum unavailable"}
+                    </small>
+                  </div>
                 </div>
                 <p className="fm-fineprint">
-                  {release.limitations.join(" · ")}
+                  {dataset.limitations?.join(" · ") ||
+                    "Dataset metadata comes from this run result."}
                 </p>
-              </>
-            ) : (
-              <p className="fm-empty">
-                No release decision is available until the pipeline writes a
-                result.
-              </p>
+              </div>
             )}
-          </div>
-        )}
-        {module.id === "planning" && run?.run_id && (
-          <div className="fm-detail-section">
-            <span className="fm-eyebrow">RUN CONTEXT</span>
-            <div className="fm-output-grid">
-              <div className="fm-output-wide">
-                <b>{run.run_id}</b>
-                <small>RUN IDENTIFIER</small>
+            {module.id === "training" && (
+              <div className="fm-detail-section">
+                <span className="fm-eyebrow">MEASURED CANDIDATES</span>
+                {models.length ? (
+                  models.map((m) => (
+                    <div className="fm-output-row" key={m.id}>
+                      <span>
+                        <b>{m.name}</b>
+                        <small>{m.n_evaluation} evaluation examples</small>
+                      </span>
+                      <span>
+                        <small>BRIER</small>
+                        <b>
+                          {m.brier == null
+                            ? "Not available"
+                            : m.brier.toFixed(3)}
+                        </b>
+                      </span>
+                      <span>
+                        <small>ACCURACY</small>
+                        <b>
+                          {m.accuracy == null
+                            ? "Not available"
+                            : m.accuracy.toFixed(3)}
+                        </b>
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="fm-empty">
+                    Candidate metrics are available after persisted model output
+                    is written.
+                  </p>
+                )}
               </div>
-              <div>
-                <b>{run.mode || "—"}</b>
-                <small>EXECUTION MODE</small>
-              </div>
-              <div>
-                <b>
-                  {run.retry_of
-                    ? run.status === "succeeded"
-                      ? "Recovered attempt"
-                      : "Retry attempt"
-                    : "Initial attempt"}
-                </b>
-                <small>ATTEMPT LINEAGE</small>
-              </div>
-            </div>
-          </div>
-        )}
-        {module.id === "evidence" && (
-          <div className="fm-detail-section">
-            <span className="fm-eyebrow">EVIDENCE COLLECTION</span>
-            {scopedEvents.length ? (
-              scopedEvents.map((e) => (
-                <div className="fm-event" key={e.seq}>
-                  <code>#{String(e.seq || 0).padStart(3, "0")}</code>
-                  <span>{e.message || e.type || "Stage event"}</span>
-                  <time>{formatTime(e.emitted_at)}</time>
-                </div>
-              ))
-            ) : (
-              <p className="fm-empty">
-                Evidence events are shown here after the worker persists them.
-              </p>
             )}
-          </div>
-        )}
-        {module.id !== "evidence" &&
-          scopedEvents.some((e) => e.stage_id?.startsWith("node:")) && (
-            <div className="fm-detail-section">
-              <span className="fm-eyebrow">NODE EVENT HISTORY / PERSISTED</span>
-              {scopedEvents
-                .filter((e) => e.stage_id?.startsWith("node:"))
-                .slice(-16)
-                .reverse()
-                .map((e) => (
-                  <div
-                    className={`fm-event ${nodeEventState(e.type) || ""}`}
-                    key={`${e.run_id || run?.run_id}:${e.seq}`}
-                  >
-                    <code>#{String(e.seq || 0).padStart(3, "0")}</code>
-                    <span>
-                      <b>{e.stage_id?.split(":").at(-1)}</b>
-                      <small>{e.message || e.type || "Node event"}</small>
-                    </span>
-                    <time>{formatTime(e.emitted_at)}</time>
+            {module.id === "testing" && (
+              <div className="fm-detail-section">
+                <span className="fm-eyebrow">
+                  TEST CARDS · RECORDED FINDINGS
+                </span>
+                {cards.length ? (
+                  cards.map((c) => (
+                    <div className={`fm-test-row ${c.status}`} key={c.id}>
+                      <span className={`fm-test-symbol ${c.status}`}>
+                        {c.status === "pass"
+                          ? "✓"
+                          : c.status === "fail"
+                            ? "!"
+                            : "·"}
+                      </span>
+                      <span>
+                        <b>{c.name}</b>
+                        <small>{c.detail}</small>
+                        <code>{c.reproduction_command}</code>
+                      </span>
+                      <span className="fm-test-measure">
+                        <b>
+                          {c.value == null
+                            ? "Not available"
+                            : c.value.toFixed(3)}
+                        </b>
+                        <small>
+                          {c.metric} · n={c.sample_count}
+                        </small>
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="fm-empty">
+                    Measured blind spot checks appear when verification output
+                    is persisted.
+                  </p>
+                )}
+              </div>
+            )}
+            {module.id === "release" && (
+              <div className="fm-detail-section">
+                <span className="fm-eyebrow">RELEASE DECISION</span>
+                {release ? (
+                  <>
+                    <div className={`fm-release-decision ${release.decision}`}>
+                      {release.decision.replaceAll("_", " ")}
+                    </div>
+                    <p>{release.reason}</p>
+                    <div className="fm-gates">
+                      {release.gates.map((g) => (
+                        <div key={g.name}>
+                          <i className={g.status}>
+                            {g.status === "pass"
+                              ? "✓"
+                              : g.status === "fail"
+                                ? "!"
+                                : "·"}
+                          </i>
+                          <span>
+                            <b>{g.name}</b>
+                            <small>{g.detail}</small>
+                          </span>
+                          <em>{g.status}</em>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="fm-fineprint">
+                      {release.limitations.join(" · ")}
+                    </p>
+                  </>
+                ) : (
+                  <p className="fm-empty">
+                    No release decision is available until the pipeline writes a
+                    result.
+                  </p>
+                )}
+              </div>
+            )}
+            {module.id === "planning" && run?.run_id && (
+              <div className="fm-detail-section">
+                <span className="fm-eyebrow">RUN CONTEXT</span>
+                <div className="fm-output-grid">
+                  <div className="fm-output-wide">
+                    <b>{run.run_id}</b>
+                    <small>RUN IDENTIFIER</small>
                   </div>
-                ))}
-            </div>
-          )}
-        {state === "failed" && (
-          <div className="fm-inline-error">
-            <b>Recorded failure</b>
-            <p>{fault(run, module)}</p>
+                  <div>
+                    <b>{run.mode || "—"}</b>
+                    <small>EXECUTION MODE</small>
+                  </div>
+                  <div>
+                    <b>
+                      {run.retry_of
+                        ? run.status === "succeeded"
+                          ? "Recovered attempt"
+                          : "Retry attempt"
+                        : "Initial attempt"}
+                    </b>
+                    <small>ATTEMPT LINEAGE</small>
+                  </div>
+                </div>
+              </div>
+            )}
+            {module.id === "evidence" && (
+              <div className="fm-detail-section">
+                <span className="fm-eyebrow">EVIDENCE COLLECTION</span>
+                {scopedEvents.length ? (
+                  scopedEvents.map((e) => (
+                    <div className="fm-event" key={e.seq}>
+                      <code>#{String(e.seq || 0).padStart(3, "0")}</code>
+                      <span>{e.message || e.type || "Stage event"}</span>
+                      <time>{formatTime(e.emitted_at)}</time>
+                    </div>
+                  ))
+                ) : (
+                  <p className="fm-empty">
+                    Evidence events are shown here after the worker persists
+                    them.
+                  </p>
+                )}
+              </div>
+            )}
+            {module.id !== "evidence" &&
+              scopedEvents.some((e) => e.stage_id?.startsWith("node:")) && (
+                <div className="fm-detail-section">
+                  <span className="fm-eyebrow">
+                    NODE EVENT HISTORY / PERSISTED
+                  </span>
+                  {scopedEvents
+                    .filter((e) => e.stage_id?.startsWith("node:"))
+                    .slice(-16)
+                    .reverse()
+                    .map((e) => (
+                      <div
+                        className={`fm-event ${nodeEventState(e.type) || ""}`}
+                        key={`${e.run_id || run?.run_id}:${e.seq}`}
+                      >
+                        <code>#{String(e.seq || 0).padStart(3, "0")}</code>
+                        <span>
+                          <b>{e.stage_id?.split(":").at(-1)}</b>
+                          <small>{e.message || e.type || "Node event"}</small>
+                        </span>
+                        <time>{formatTime(e.emitted_at)}</time>
+                      </div>
+                    ))}
+                </div>
+              )}
+            {state === "failed" && (
+              <div className="fm-inline-error">
+                <b>Recorded failure</b>
+                <p>{fault(run, module)}</p>
+              </div>
+            )}
+            {run?.retry_of && (
+              <div className="fm-recovered-note">
+                <b>Retry lineage retained</b>
+                <span>
+                  Prior run: <code>{run.retry_of}</code>. This module displays
+                  the current attempt's persisted records.
+                </span>
+              </div>
+            )}
           </div>
-        )}
-        {run?.retry_of && (
-          <div className="fm-recovered-note">
-            <b>Retry lineage retained</b>
-            <span>
-              Prior run: <code>{run.retry_of}</code>. This module displays the
-              current attempt's persisted records.
-            </span>
-          </div>
-        )}
+        </div>
         <div className="fm-detail-footer">
           <span>DATA SHAPE IS NOT A CLAIM OF OPERATIONAL READINESS</span>
           {onClose && (

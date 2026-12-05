@@ -47,6 +47,80 @@ async function finished(page: Page) {
     page.getByRole("heading", { name: "Model & blind spots" }),
   ).toBeVisible({ timeout: 30000 });
 }
+
+test("every module opens a large constellation workspace with usable mobile layout", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto("/");
+  for (const name of [
+    "Planning",
+    "Evidence",
+    "Datasets",
+    "Training",
+    "Testing",
+    "Release",
+  ]) {
+    await page.getByRole("button", { name: new RegExp(`^${name},`) }).click();
+    const dialog = page.getByRole("dialog", { name, exact: true });
+    await expect(dialog).toBeVisible();
+    const graph = dialog.getByRole("region", {
+      name: "Connected runtime graph",
+    });
+    await expect
+      .poll(async () => (await dialog.boundingBox())!.width)
+      .toBeGreaterThan(1800);
+    expect((await dialog.boundingBox())!.y).toBeLessThan(25);
+    const box = (await graph.boundingBox())!;
+    expect(box.width).toBeGreaterThan(1300);
+    expect(box.height).toBeGreaterThan(600);
+    await expect(
+      dialog.getByLabel(`${name} records and findings`),
+    ).toBeVisible();
+    for (const node of await graph.locator(".fm-planet-node").all()) {
+      const p = (await node.boundingBox())!;
+      expect(p.x).toBeGreaterThanOrEqual(box.x);
+      expect(p.x + p.width).toBeLessThanOrEqual(box.x + box.width + 1);
+    }
+    await dialog
+      .getByRole("button", { name: "Pause workspace motion" })
+      .click();
+    expect(
+      await graph
+        .locator(".fm-orbit-canvas")
+        .evaluate((e) => getComputedStyle(e, "::before").animationPlayState),
+    ).toBe("paused");
+    await dialog
+      .getByRole("button", { name: "Resume workspace motion" })
+      .click();
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /^Planning,/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Planning", exact: true });
+  const graph = dialog.getByRole("region", { name: "Connected runtime graph" });
+  await expect(dialog).toBeVisible();
+  await expect
+    .poll(() => graph.evaluate((e) => e.scrollWidth - e.clientWidth))
+    .toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await graph.locator(".fm-planet-node").last().click();
+  await expect(graph.locator(".fm-planet-node").last()).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(
+    await graph
+      .locator(".fm-orbit-canvas")
+      .evaluate((e) => getComputedStyle(e, "::before").animationName),
+  ).toBe("none");
+  await page.keyboard.press("Escape");
+});
+
 test("factory modules and project journey preserve outputs, navigation and refresh", async ({
   page,
 }) => {

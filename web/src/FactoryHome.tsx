@@ -197,16 +197,7 @@ export function FactoryHome({
         <ModuleDeck
           run={run}
           selected={moduleId || undefined}
-          onSelect={(id) => {
-            setModuleId(id);
-            window.setTimeout(
-              () =>
-                document
-                  .getElementById("factory-module-detail")
-                  ?.scrollIntoView({ behavior: "smooth", block: "start" }),
-              30,
-            );
-          }}
+          onSelect={setModuleId}
         />
         {moduleId && (
           <div id="factory-module-detail">

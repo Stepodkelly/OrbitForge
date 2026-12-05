@@ -35,7 +35,7 @@ The earlier four-chip prototype had a one-class evaluation sample. It was reject
 
 - `uv run pytest -q`: **58 passed** locally, including real-raster fixture checks, source budget/retry recovery, immutable decisions, in-stage checkpoints, queue capacity, concurrent model fitting, truthful terminal-event timing, development-only selection, adaptive branches, required-diagnostic gates and independent candidate inference. Optional PyTorch parity runs when installed; CI may skip that test without the compute extra.
 - `npm --prefix web run build`: TypeScript and production build pass.
-- Full Playwright suite with `ORBITFORGE_LIVE_BENCHMARK=1`: **11 passed**, including the real-data journey's actual launch, loaded raster previews, GeoTIFF links, recorded concurrency and project reload. Normal offline CI runs the ten remaining journeys and skips the network opt-in.
+- Capability-upgrade checkpoint: the full Playwright suite with `ORBITFORGE_LIVE_BENCHMARK=1` passed **11 journeys**, including actual real-data launch, loaded raster previews, GeoTIFF links, recorded concurrency and reload. The later module-workspace refinement adds a layout journey: its current default suite passes **11 journeys**, with the existing network journey opt-in.
 - `uv run python scripts/benchmark_smoke.py --backend torch --device auto --output data/runtime/final-benchmark-verification`: real public benchmark completed; Apple MPS, 80 epochs, independent model parity and artifact hash checks passed.
 - Screenshots were inspected for home, orbital training and real geographic evidence. Browser inspection confirmed changing star opacity and no page errors; mouse/keyboard pause and reduced-motion behavior are checked.
 
@@ -44,6 +44,8 @@ No server OpenAI key was present during these validations. Provider requests wer
 The deprecation warnings and deliberate capped-neural convergence warning do not fail the suite. A convergence retry is accepted only after actual convergence and finite development probabilities; otherwise the candidate is isolated.
 
 ## Historical first delivery
+
+The module-workspace refinement expands all six modal views across nearly the entire viewport, gives the constellation the main area and moves records/findings into a supporting rail. Inline project modules share the layout. Graph coordinates resize together, crowded levels wrap on small screens, and ambient constellation stars/nebula have pause/reduced-motion controls. Browser regression checks cover all six desktop workspaces, planet containment, mobile overflow/selection, motion and Escape. The production build and all 11 default browser journeys pass (network benchmark opt-in skipped); screenshots were inspected on desktop and mobile.
 
 The following notes describe the earlier fixture-only checkpoint and are retained as development history. The current delivery above supersedes its capability limitations.
 
