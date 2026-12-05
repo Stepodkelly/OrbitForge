@@ -10,3 +10,11 @@ data/raw/
 data/cache/
 artifacts/
 *.sqlite3
+data/runtime/
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+src/*.egg-info/
+.env.local
+test-results/
+playwright-report/

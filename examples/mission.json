@@ -1,0 +1,9 @@
+{
+  "name": "First factory mission",
+  "brief": "Build and verify a classifier from synthetic surface-water evidence.",
+  "recipe_id": "surface-water",
+  "seed": 42,
+  "sample_count": 600,
+  "issue_time": "2026-12-05T00:00:00Z",
+  "stress": "none"
+}

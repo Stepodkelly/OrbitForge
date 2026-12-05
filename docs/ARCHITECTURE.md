@@ -2,7 +2,7 @@
 
 **Status:** final build blueprint · revised 5 December 2026
 
-**Read this first:** sections 20–27 define the judge-facing product, its runtime contracts, and the compressed parallel build plan. They supersede references below to a UI arriving later. The complete first deliverable includes the factory front page and interactive run workspace. This document is the canonical plan; the root-level draft is historical.
+**Read this first:** sections 20–27 define the judge-facing product, its runtime contracts, and the compressed parallel build plan. They supersede references below to a UI arriving later. This document describes the target architecture. The [README](../README.md) records the implemented four-hour demonstration and its departures: one in-process worker, durable polling, synthetic/user-CSV evidence, sequential runtime stages and deterministic checks. The root-level draft is historical.
 
 **Audience:** founding engineering team, reviewers, and future contributors
 **Initial vertical:** replayable flood-observation decision support
@@ -890,4 +890,4 @@ Canonical architecture; small per-lane task board; locked dependencies; setup/la
 
 Implementation guidance consulted: [React application setup](https://react.dev/learn/creating-a-react-app), [FastAPI background-task boundary](https://fastapi.tiangolo.com/tutorial/background-tasks/), and [SSE reconnect/event behavior](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). These support the implementation choices; they do not validate the flood model or source data.
 
-As of this revision the repository contains architectural documentation. Components, endpoints, tests, UI and deployment described here are planned acceptance targets. Do not treat this document as evidence that they have been implemented. The next implementation action is G0 followed by the three parallel lanes, with the first integrated homepage-to-run path delivered early.
+Implementation has started under a four-hour delivery constraint. The [README](../README.md) is the source of truth for shipped behavior, local launch commands and current limitations. The [implementation contract](IMPLEMENTATION_CONTRACT.md) specifies the narrower initial API. Distributed leases, adaptive runtime agents, live providers, independent scientific evaluation and public deployment are not established by this architecture document.
