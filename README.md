@@ -10,6 +10,10 @@ This repository owns its code, schemas, fixtures, tests, build pipeline, and gen
 
 Read the implementation blueprint in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+The final plan includes a space-themed Mission Control front page inspired by PlanetFactory's catalog/command/workspace interaction patterns, a judge-launchable run API, and a 12-hour parallel build schedule with three small-model workers and one larger coordinator. The first judge journey launches a flood replay, inspects evidence and measured blind spots, and downloads a traceable release decision.
+
+This repository currently contains the plan. UI, runtime services, and acceptance checks described in it are implementation targets.
+
 ## First milestone
 
 One command must replay a small checked-in fixture and produce:
@@ -18,6 +22,8 @@ One command must replay a small checked-in fixture and produce:
 2. a baseline prediction artifact;
 3. spatial, temporal, and missing-source test cards; and
 4. a release decision with lineage and stated limitations.
+
+The same pipeline will be launchable from Mission Control, with persisted progress and evidence inspection. See the [parallel implementation task board](docs/BUILD_PLAN.md) for worker ownership, dependencies and integration gates.
 
 ## Collaboration
 

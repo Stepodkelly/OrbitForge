@@ -1,6 +1,8 @@
 # OrbitForge architecture and build plan
 
-**Status:** implementation blueprint
+**Status:** final build blueprint · revised 5 December 2026
+
+**Read this first:** sections 20–27 define the judge-facing product, its runtime contracts, and the compressed parallel build plan. They supersede references below to a UI arriving later. The complete first deliverable includes the factory front page and interactive run workspace. This document is the canonical plan; the root-level draft is historical.
 
 **Audience:** founding engineering team, reviewers, and future contributors
 **Initial vertical:** replayable flood-observation decision support
@@ -38,7 +40,7 @@ The system must label unavailable or stale evidence as unavailable or stale. It 
 - Compare simple baselines with candidate models on identical examples.
 - Run bounded blind-spot checks and write reproducible test cards.
 - Make an auditable promote/retain/insufficient-evidence decision.
-- Expose a small, stable contract usable by a later map, API, or app.
+- Deliver a space-themed factory front page and interactive mission workspace, backed by stable run and release contracts.
 
 ### Non-goals for the first release
 
@@ -131,7 +133,7 @@ The model workbench trains a small set of declared candidates and evaluates only
 
 ### 4.5 Release and consumption
 
-The release registry is the system of record. A later UI queries a pinned release and renders its output alongside freshness, coverage, evidence provenance, and limitations. It cannot silently query an unregistered checkpoint or mutable “latest” dataset.
+The release registry is the system of record. The Mission Control UI queries a pinned release and renders its output alongside freshness, coverage, evidence provenance, and limitations. It cannot silently query an unregistered checkpoint or mutable “latest” dataset.
 
 ## 5. Domain contracts
 
@@ -418,7 +420,7 @@ If no incumbent exists and final evaluation is not independent or sufficiently p
 
 ## 11. Consumer contract
 
-The factory does not need a full product UI to prove its value. It exports a release manifest a consumer can render.
+The judge-facing factory UI is part of the first product. It renders this pinned release manifest alongside the separate run-control and progress API defined in section 22.
 
 ```json
 {
@@ -550,9 +552,9 @@ Implement stage idempotency/resume, historical as-of replay, and separate eviden
 
 ### Milestone 5 — downstream boundary
 
-Export release manifests and a minimal read-only API or map proof of concept.
+Export release manifests and deliver the Mission Control UI, run-control API, event stream and pinned-release map inspection described in sections 20–22. Build the UI shell in parallel with milestones 1–3 rather than waiting for this milestone.
 
-**Accept:** a separate consumer renders prediction, coverage, freshness, lineage, and limitation layers using only a pinned manifest.
+**Accept:** a judge launches a run from the homepage, follows persisted stage updates, and inspects prediction, coverage, freshness, lineage and limitations. A separate consumer can also read the pinned release manifest.
 
 ## 17. Team ownership proposal
 
@@ -572,9 +574,9 @@ Every pull request should state which contract changes, fixture changes, and rep
 3. What minimum sample size and performance tolerance belong in `flood-v1` release policy?
 4. Which evidence sources can legally be redistributed as fixtures versus referenced externally?
 5. Who has authority to mark report-derived claims as reviewed labels?
-6. What is the first consumer: CLI report, static map, or authenticated API?
+6. Which hosting environment provides persistent storage for the first Mission Control website and worker?
 
-Until these are resolved, develop against fixtures and describe results as engineering validation—not operational performance.
+Until these are resolved, develop against fixtures and describe results as engineering validation. The first consumer is the interactive factory website specified below.
 
 ## 19. Definition of done for the first demo
 
@@ -589,3 +591,303 @@ The demo is complete when a teammate can run the factory from a clean checkout a
 - a stable manifest that a later app can consume.
 
 That proves the architectural idea without overstating what a small data set or prototype can safely claim.
+
+## 20. Final product: OrbitForge Mission Control
+
+### 20.1 Experience and reference
+
+Judges arrive at a functioning factory, choose a mission, launch a bounded run, inspect its evidence and models, and see the measured release decision. The product combines PlanetFactory's useful interaction ideas with an original space-themed identity.
+
+The PlanetFactory reference was inspected locally: `public/index.html`, `public/styles.css`, and its README. Its useful patterns are a slim header, visual recipe catalog, bottom command dock, map workspace, right-side readout, and inspectable sequential/parallel build graph. Reimplement these patterns independently. Do not copy HTML, CSS, JavaScript, images, datasets, or trained models.
+
+**Space is the interface theme. The product remains a geospatial evidence/model factory operating on Earth.** Flood monitoring is the first mission. Avoid inventing orbital manufacturing or changing the scientific target to fit the art direction.
+
+### 20.2 Home page: mission catalog
+
+At 1440 × 900, use a 64px top bar, a short introductory block, a three-card grid, a recent-runs strip, and a command dock. Keep the primary action visible without scrolling at ordinary desktop zoom. Allow the page to scroll at smaller heights rather than clipping content.
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ ◉ OrbitForge     Missions    Runs        Fixture replay • Systems    │
+├──────────────────────────────────────────────────────────────────────┤
+│ MISSION CONTROL                                                      │
+│ Build a model. Inspect its blind spots.                               │
+│ Turn observations into a traceable decision release.                 │
+│                                                                      │
+│ ┌─────────────────────┐ ┌──────────────────┐ ┌─────────────────────┐ │
+│ │ orbital Earth art   │ │ source paths     │ │ temporal arcs       │ │
+│ │ FLOOD OBSERVATION   │ │ SENSOR DROPOUT   │ │ EVIDENCE REPLAY     │ │
+│ │ Replay ready       │ │ Stress test      │ │ Replay ready        │ │
+│ │ Surface water      │ │ Missing evidence │ │ What was known then?│ │
+│ │ Launch sample →    │ │ Inspect →        │ │ Inspect →           │ │
+│ └─────────────────────┘ └──────────────────┘ └─────────────────────┘ │
+│ Recent runs: run ID · stage · decision · updated time                 │
+├──────────────────────────────────────────────────────────────────────┤
+│ Define a mission [Estimate surface water in the pilot area…] [Plan →]│
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+These are three **experiences over one implemented flood recipe**, not claims of three trained verticals. Primary card launches the validated sample configuration. Sensor Dropout selects an optional-input perturbation of that same fixture. Evidence Replay selects two issue times from that same evidence history. If either secondary experience is unfinished, label it planned and provide an explanation; never render a dead launch control.
+
+Mission cards show: objective, geography, target window, evidence mode, readiness, and last measured runtime once measured. Never invent counts, uptime, accuracy, duration, or launch history. The first visit uses one obvious “Launch sample” action; no login or free-form typing is needed for the bounded fixture journey.
+
+The command dock compiles a brief into an editable `DecisionSpec`. Initial supported requests use deterministic form/template parsing. Unsupported geography/targets return clear validation feedback. An optional small language model can suggest fields later, but the judge journey works without a model key. Always show the resulting specification before launching.
+
+### 20.3 Space visual system
+
+| Element | Specification |
+|---|---|
+| Page background | `#070B16`, with sparse static stars and very faint orbital/grid lines |
+| Panel/background contrast | `#111A2B` panels, `#21324B` borders, `#F2F5FC` primary text, `#AAB8CF` secondary text |
+| Active state | Cyan `#72E5F2`, used for selected mission, active trajectory, focus ring |
+| Supporting accent | Lilac `#B9ACFF`, used for evidence/model branch identity |
+| Warning/error/success | Amber `#FFD18A`, coral `#FF929B`, mint `#91E2B4`, always paired with text/icons |
+| Typography | System sans for actions/body; system monospace for IDs, coordinates, times, and metrics |
+| Art | Original SVG/CSS orbital diagrams and Earth silhouettes; geographic layers stay accurate |
+| Surfaces | Fine borders, restrained glow, 12px corner radius, generous spacing |
+| Motion | Brief focus/phase transitions; no autoplaying globe or perpetual star motion; honor reduced motion |
+
+Use readable 14–16px body copy and at least 12px metadata. The dense tiny text in the reference should not be replicated. Aim for WCAG AA contrast and visible keyboard focus; verify the actual combinations. Keep atmosphere behind the data, not across chart/map pixels.
+
+### 20.4 Run workspace
+
+Opening a run replaces the catalog with the workspace, retaining header/navigation and a visible run ID.
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ OrbitForge / Flood Observation      RUN abc     Running · Align       │
+├──────────────────┬───────────────────────────────┬───────────────────┤
+│ FACTORY GRAPH    │ GEOGRAPHIC EVIDENCE             │ INSPECTOR         │
+│ Spec            │ [Observation][Prediction]       │ Selected cell/node│
+│   ↓             │ [Coverage][Freshness]            │                   │
+│ Radar ─┐        │                                 │ Inputs / outputs  │
+│ Field ─┼→ Align │ Map, analysis grid, footprints   │ Counts / versions │
+│ Report ┘        │ Click a cell to inspect evidence│ Measured metrics  │
+│   ↓             │                                 │ Source timestamps │
+│ Dataset / Split │ No network basemap?              │ Reproduce command │
+│   ↓             │ Render local grid + geometry     │ Artifact links    │
+│ Baseline │ Model│                                 │                   │
+│   ↓             ├─────────────────────────────────┤                   │
+│ 3 check branches│ Issued at [time A ────── time B] │                   │
+│   ↓ Decision    │                                 │                   │
+├──────────────────┴─────────────────────────────────┴───────────────────┤
+│ Run events · Compare run · Download manifest · Return to missions      │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+Desktop columns: approximately 250px graph, flexible map, 340px inspector. Below 1100px collapse the graph into a drawer; below 760px use Map / Pipeline / Findings tabs with a persistent run status. Do not require horizontal page scrolling.
+
+Clicking a graph node opens its persisted inputs, outputs, attempt status, elapsed time, and artifact IDs. Clicking a map cell shows values, missingness, contributing observations, issue time, prediction status, and model version. Layer toggles change the actual rendered layer. Unknown cells use hatching and a legend. Probability is displayed as probability, not operational clearance.
+
+The release panel shows baseline/candidate Brier scores on identical examples, sample/event counts, three required check results, and the decision (`promote`, `retain`, or `insufficient_evidence`). Missing metrics display “not available.” A rejected candidate is a failed gate result; it does not add an inconsistent fourth release-decision enum.
+
+### 20.5 Five-minute judge journey
+
+1. **0:00–0:30:** choose Flood Observation; read the evidence-mode label and exact target.
+2. **0:30–1:00:** inspect the prefilled pilot area, issue time, and required inputs; launch.
+3. **1:00–2:00:** see actual persisted stage transitions; select Dataset and inspect source lineage.
+4. **2:00–3:00:** switch observation/prediction/coverage layers; click one cell and inspect missingness.
+5. **3:00–4:00:** open the Blindspot Tree, choose a measured finding, and inspect its sample count and reproduction command.
+6. **4:00–5:00:** run the optional-source dropout comparison or later-time replay; inspect the release decision and download the manifest.
+
+If a run finishes quickly, show its actual completion immediately. Animation must not delay completion or simulate work. A previously completed replay is available as a clearly labeled read-only fallback if a new run fails. Synthetic fixtures display “synthetic engineering fixture”; historical data displays its source and provisional/independent label status.
+
+## 21. Application architecture and runtime concurrency
+
+### 21.1 Concrete implementation boundary
+
+- **Frontend:** React + TypeScript + Vite under `web/`; ordinary client-side SPA. This is a project choice for an existing Python backend and a short build window, not a claim that it is React's default full-stack recommendation.
+- **Map:** Leaflet with independently acquired local GeoJSON/grid overlays; external basemap optional. Bundle required styles/assets so missing network does not break evidence inspection.
+- **API:** FastAPI under `src/orbitforge/api/`; generates OpenAPI schemas from Pydantic contracts. Serve the built frontend from the same origin.
+- **Runner:** one supervised Python worker process polls a SQLite-backed job table and runs the existing domain DAG. CLI and API call the same services.
+- **Persistence:** SQLite WAL mode, short transactions, a durable job lease/heartbeat, filesystem artifact store on a persistent volume. One deployment replica for the first demo.
+- **Streaming:** Server-Sent Events (SSE) from persisted events; polling fallback. The database remains authoritative after browser refresh.
+
+Keep training out of the HTTP request path and out of API-process-only background tasks. FastAPI's own guidance distinguishes small background tasks from heavier computation; a dedicated local worker provides a recoverable boundary without adding a distributed queue.
+
+```text
+Browser ──HTTP──► FastAPI ──transaction──► SQLite jobs + run events
+   ▲                                         ▲           │
+   └────SSE / polling── persisted events───────┘           │ claim lease
+                                                         ▼
+                                                supervised worker
+                                                         │
+                                      pipeline stages → hashed artifacts
+```
+
+The initial runner may execute stages sequentially. Later, independent adapters/candidates/checks can run concurrently within bounded pools: up to three intake tasks, two CPU candidates, and three verification leads, **one pool phase at a time**. Workers produce immutable results; one coordinator commits stage transitions. Parallelism must honor CPU/RAM limits. These runtime tasks are different from the coding agents in section 24.
+
+### 21.2 Durable jobs
+
+Add `jobs`, `run_events`, and `run_requests` tables. Claim one queued job with an atomic compare-and-update transaction; include worker ID, lease expiry, and heartbeat. A crashed worker's expired lease is recoverable. Stage idempotency prevents repeating completed work. Retry at most once automatically for transient I/O; schema/scientific-policy failures require a corrected input/configuration.
+
+For the demo, admit one active run and up to three queued runs globally, cap a run at five minutes and limit fixture examples/artifact bytes in configuration. Public launch allows only fixed recipes and bounded preset overrides. API rejects arbitrary filesystem paths, download URLs, shell commands, model names, and unbounded free-form jobs. An operator-only interface handles live providers and broad configuration.
+
+## 22. Run API, event model, and UI state
+
+### 22.1 Required endpoints
+
+| Endpoint | Purpose / response |
+|---|---|
+| `GET /api/v1/recipes` | Implemented recipe/experience catalog, defaults, allowed overrides and readiness |
+| `POST /api/v1/plans` | Validate supported request; return normalized spec, DAG, mode, limits and plan hash; no job starts |
+| `POST /api/v1/runs` | Body: plan ID/hash; `Idempotency-Key` header. Atomically enqueue; return `202` with run ID/status URL |
+| `GET /api/v1/runs` | Paginated recent run summaries |
+| `GET /api/v1/runs/{id}` | Persisted run snapshot, stage attempts, counts and output IDs |
+| `GET /api/v1/runs/{id}/events` | SSE ordered by per-run event sequence; reconnect from `Last-Event-ID` |
+| `POST /api/v1/runs/{id}/retry` | New queued attempt for a retryable failed stage; preserve previous failure history |
+| `GET /api/v1/runs/{id}/layers/{layer}` | Bounded GeoJSON of observation, probability, coverage or freshness for that run |
+| `GET /api/v1/runs/{id}/cells/{cell_id}` | Cell evidence and prediction with lineage refs |
+| `GET /api/v1/test-cards/{id}` | Check results and reproduction contract |
+| `GET /api/v1/releases/{id}` | Pinned release manifest |
+| `GET /api/v1/artifacts/{id}` | Allowlisted generated artifact with checksum, size, media type |
+| `GET /api/v1/health` | API/worker/storage readiness; no secrets |
+
+Use strict JSON schemas and consistent error objects `{code, message, run_id?, stage_id?, retryable, details}`. `422` means invalid/unsupported input, `409` means a conflicting idempotency key or invalid state transition, `429` means queue/rate limit reached. Repeating a key with the identical body returns the existing run; the same key with a different plan is rejected. The UI shows human-readable errors alongside the run/stage ID.
+
+### 22.2 Runtime records
+
+```typescript
+type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+type StageStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'skipped';
+type RunSnapshot = {
+  schema_version: 'run/v1'; run_id: string; plan_id: string;
+  mode: 'synthetic_fixture' | 'historical_replay' | 'live';
+  status: RunStatus; updated_at: string; last_event_seq: number;
+  stages: StageAttempt[]; completed_stages: number; total_stages: number;
+  dataset_id: string | null; model_run_ids: string[];
+  test_bundle_id: string | null; release_id: string | null;
+  error: ApiError | null;
+};
+type RunEvent = {
+  schema_version: 'run-event/v1'; run_id: string; seq: number;
+  emitted_at: string; stage_id: string | null;
+  type: 'run.created' | 'stage.started' | 'stage.completed' |
+        'stage.failed' | 'artifact.registered' | 'run.finished';
+  payload: Record<string, unknown>;
+};
+```
+
+`StageAttempt` has ID, stage key, attempt number, dependencies, status, timestamps, input/output refs, cache-hit flag and error. Persist state transition plus event in the same database transaction before streaming it. On initial load fetch the snapshot, then consume events after its cursor; deduplicate event sequence numbers. Reconnect or poll every two seconds on stream failure. A terminal `succeeded` run may correctly have an `insufficient_evidence` release: technical completion and scientific promotion are separate facts.
+
+Progress reads “6 of 10 stages complete,” never an invented percentage/ETA. A cache hit says “reused artifact.” Cancelling is cooperative between stages; allow status display now and defer a cancel endpoint until runner cancellation is implemented.
+
+### 22.3 First interface gate
+
+Before workers implement features, commit: Pydantic/OpenAPI definitions, generated TypeScript types, one sample payload per endpoint, a small deterministic fixture, and acceptance-test names. Generate client types from OpenAPI; do not maintain two hand-written schemas. Stub responses are explicitly development-only and removed from the judged path at integration gate 1.
+
+## 23. Implementation inventory and ownership
+
+Add to the repository layout:
+
+```text
+web/src/
+  app/                  # routes: /, /runs/:id, /releases/:id
+  components/           # shell, mission card, command dock, status, inspector
+  features/missions/    # catalog and spec preview
+  features/runs/        # workspace, graph, event reconnect, run comparison
+  features/map/         # local layers, legend, selected cell
+  api/                  # generated types, typed fetch client
+  styles/               # space tokens, responsive rules, reduced motion
+src/orbitforge/api/     # run-control routes and read models
+src/orbitforge/worker/  # lease, heartbeat, stage dispatcher
+tests/e2e/             # browser journey + failure/reconnect tests
+docs/BUILD_PLAN.md      # operator task board for the parallel build
+```
+
+Initial frontend components: `MissionCatalog`, `MissionCard`, `MissionSpecPreview`, `CommandDock`, `RunWorkspace`, `StageGraph`, `EvidenceMap`, `CellInspector`, `MetricComparison`, `TestCardDrawer`, `ReleaseSummary`, `EventLog`. Build simple HTML/SVG graph nodes from DAG data; a graph-layout framework is optional only if manual layout becomes a measurable problem.
+
+## 24. Small workers and large-model orchestration
+
+### 24.1 Two distinct systems
+
+**Build-time coding team:** a larger-model coordinator scopes work, owns interfaces, inspects diffs, integrates small-model workers, runs acceptance checks, and fixes cross-module failures. Small coding models perform implementation, tests, styling, documentation, and bounded fixes in parallel.
+
+**Runtime product agents:** three small-model verification leads may propose allowed diagnostic slices; a larger model synthesizes supported findings. Python calculates metrics and release policy determines promotion. Runtime agent calls are optional for the first fixture journey, with fixed checks and templated summaries as a complete fallback.
+
+Do not present coding-agent activity as live scientific reasoning in the product. Show actual runtime calls only when they occurred, with model ID, duration, usage and links to supporting test cards.
+
+### 24.2 Model selection and routing
+
+Use the cheapest available coding model that passes a representative contract-bound task. The current tool environment exposes `gpt-6-luna` for small workers; two read-only reviews for this plan used that role. Use the current larger coordinator or the strongest available model for architecture/integration decisions. Availability in Codex does not imply an identically named model is available through the app's API key, and this plan asserts no price table.
+
+Record chosen model IDs and current rates at build kickoff. If the small model fails the same bounded task twice, the coordinator inspects its patch/test output, narrows the task, then escalates that task once. Avoid sending the entire repository or full transcript to every worker; provide only the task packet, applicable instructions, contracts and relevant files.
+
+With four active agent slots, run **one coordinator plus at most three workers**. The coordinator can run deterministic checks while workers implement independent components. Do not create nested agent trees or let workers recruit more workers. Human teammates may take a lane with the same task contract.
+
+### 24.3 Task packet and handoff
+
+Each assignment states: task ID, objective, owned paths, read-only dependencies, input/output schemas, commands that must pass, sample fixtures, time/token cap, and a definition of done. Output is a patch/commit, files changed, test output, artifact/screenshot evidence where appropriate, and unresolved issues. “Works on my machine” is not an acceptance result.
+
+One writer per path. Coordinator owns shared schemas, migrations, lockfiles, dependency updates, bootstrap scripts and final branch. Workers request contract changes through the coordinator. Use isolated Git worktrees/branches when available; integrate reviewed commits serially. If using a shared checkout, enforce disjoint paths and let only the coordinator stage/commit. Never combine unreviewed whole-tree worker edits.
+
+### 24.4 Compressed build schedule: 12-hour target
+
+This is a target for one pilot recipe and a bounded fixture, not a promise of scientifically validated live flood prediction. The earlier milestone list is the full backlog; this schedule is the first judged delivery.
+
+| Window | Coordinator | Worker A | Worker B | Worker C | Exit gate |
+|---|---|---|---|---|---|
+| 00:00–00:45 | Freeze contracts, fixture, policies, task boundaries; scaffold CI | Setup/contract feedback | Fixture/data feedback | UI wireframe review | G0: schema round-trip, clean setup |
+| 00:45–03:00 | Review diffs, keep one walking path runnable | Platform: registry/artifacts/job persistence | Data: normalization/grid/dataset/splits | UI: home/spec preview/workspace against contract fixtures | G1: launch persists run; UI can reload it |
+| 03:00–05:30 | Integrate data to platform; review target/time semantics | API/worker/events/reconnect | Baselines/scoring on frozen data | Map/inspector/status integration | G2: actual dataset/model artifacts reach browser |
+| 05:30–07:30 | Run end-to-end, review measured claims and release policy | Release gates/test-card persistence | Three checks/dropout/later-time replay | Findings/release panel/downloads | G3: measured decision, one reproduced finding |
+| 07:30–09:30 | Integrate all lanes; resolve critical bugs | Failure/restart/idempotency fixes | Independent tests for leakage/missingness | Browser/accessibility/responsive fixes | G4: clean full journey + failure journey |
+| 09:30–12:00 | Freeze features; package deployment and rehearse | Packaging/runbook | Fixture provenance/repro commands | Visual polish/screenshots | G5: teammate clean start and hosted smoke check |
+
+No wave advances on summaries alone. If a dependency is late, unblock another lane against the frozen contract fixture; label fixture mode, then replace it with real integration before G2. Reserve the last quarter for integration and rehearsal. If time is shorter, use the cut order below; do not simply compress every task equally.
+
+### 24.5 Cost and loop controls
+
+- Start with a configurable **200,000 total build-agent token ceiling**, with a proposed 70% workers / 30% coordinator reservation. This is a planning budget, not a change to this chat's token settings. Compute the monetary ceiling from actual selected model rates before execution.
+- Dispatch tasks in 20–40 minute chunks with at most two repair attempts per task. Stop expansion at 80% of the agreed monetary ceiling and spend the remainder on integration.
+- Run tests, raster transforms and training as code; do not route repetitive numerical work through language models.
+- Read only changed/relevant files, cache stable task instructions and contracts where supported, and reuse successful artifacts.
+- Runtime per run: at most three initial diagnostic proposals plus one synthesis call, one retry per failed call, twelve checks total, depth four maximum. For first delivery run three deterministic checks; expand only after measured working results.
+- Log input/output usage, elapsed time and outcome per agent call. If usage rates or spend cannot be established, disable optional runtime model calls rather than assume a price.
+
+## 25. Priority cuts and fallbacks
+
+| Keep for judged delivery | Defer first if time runs short |
+|---|---|
+| Original space-themed home + run workspace | 3D globe, custom WebGL, video backgrounds |
+| One fully working flood recipe | Additional environmental verticals |
+| Local fixture with clear provenance/mode | Live acquisition and provider credentials |
+| Baseline, simple challenger if labels support it | Neural model, GPU jobs, large simulation corpus |
+| Three deterministic checks and release gates | Adaptive agent tree and open-ended research |
+| Real run state, refresh/reconnect, inspect/download | User accounts, cross-team sharing, app generation |
+| Optional-input dropout or temporal replay comparison | Free-form arbitrary brief compilation |
+
+Fallback ladder: basemap unavailable → local geometry/grid; provider unavailable → labeled fixture replay; optional model call fails → fixed checks and templated summary; insufficient labels → evidence-only output plus `insufficient_evidence`; current run fails → inspect a labeled previous completed run. Failure never changes a failed gate into a success.
+
+## 26. Final integration and judging acceptance
+
+### Gate G0: contracts before breadth
+
+Clean checkout installs backend/frontend; fixture has a documented origin, explicit target and frozen split groups; types are generated; one endpoint payload validates. A synthetic fixture proves plumbing only.
+
+### Gate G1/G2: persisted vertical slice
+
+A judge launches from the actual homepage. API returns a persisted ID, worker claims the job, real stages write hashed artifacts, and the UI reads them. Refresh midway and after completion: status and evidence survive. Repeating an idempotency key does not create a second run.
+
+### Gate G3: trustworthy model behavior
+
+Baseline and challenger share exact evaluation IDs. A late report cannot enter a prior issue-time dataset. An unavailable feature is distinct from zero. Required-source dropout becomes unknown; optional dropout produces a comparable scenario. All parent siblings stay in one split. Inadequate sealed evidence produces `insufficient_evidence`. A deliberately degraded candidate cannot replace an incumbent.
+
+### Gate G4/G5: independent judge journey
+
+- Home and workspace verified at 1440×900, 1280×720 and 390×844, with keyboard focus and reduced motion.
+- Launch, graph selection, map layer switch, cell selection, test-card opening, run comparison, and manifest download all function.
+- Stage failure and SSE disconnect are visible and recoverable. Restart worker after training: resume from its saved model artifact.
+- No false “live” badge, fabricated progress, unsupported map claims or placeholder metrics remain.
+- A teammate uses only README instructions on a clean checkout to run the journey.
+- Host one same-origin service plus supervised worker on persistent storage; verify HTTPS, deep-link reload, health, run creation, worker completion and download. If deployment is unavailable, report the local deliverable accurately.
+
+### Final handoff bundle
+
+Canonical architecture; small per-lane task board; locked dependencies; setup/launch commands; source inventory; sample request/response schemas; clean replay command; test output; screenshots of home/workspace/release; and a five-minute script. Record actual measured runtime/cost and remaining scientific/data limits after implementation.
+
+## 27. Technical references and current state
+
+Implementation guidance consulted: [React application setup](https://react.dev/learn/creating-a-react-app), [FastAPI background-task boundary](https://fastapi.tiangolo.com/tutorial/background-tasks/), and [SSE reconnect/event behavior](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). These support the implementation choices; they do not validate the flood model or source data.
+
+As of this revision the repository contains architectural documentation. Components, endpoints, tests, UI and deployment described here are planned acceptance targets. Do not treat this document as evidence that they have been implemented. The next implementation action is G0 followed by the three parallel lanes, with the first integrated homepage-to-run path delivered early.
