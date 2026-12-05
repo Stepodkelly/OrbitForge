@@ -2,7 +2,7 @@
 
 **Status:** final build blueprint · revised 5 December 2026
 
-**Read this first:** sections 20–27 define the judge-facing product, its runtime contracts, and the compressed parallel build plan. They supersede references below to a UI arriving later. This document describes the target architecture. The [README](../README.md) records the implemented four-hour demonstration and its departures: one in-process worker, durable polling, synthetic/user-CSV evidence, sequential runtime stages and deterministic checks. The root-level draft is historical.
+**Read this first:** sections 20–27 define the judge-facing product and compressed parallel build plan. The implemented real-data upgrade is specified in [CAPABILITY_UPGRADE.md](CAPABILITY_UPGRADE.md), with source protocol in [DATA_SOURCES.md](DATA_SOURCES.md). The [README](../README.md) distinguishes working capabilities from target architecture: one in-process supervisor with bounded parallel candidate/diagnostic pools, durable polling, a real public radar benchmark, optional live constrained agents, portable fitted models and geographic raster outputs. Distributed execution and operational scientific validation remain future work. The root-level draft is historical.
 
 **Audience:** founding engineering team, reviewers, and future contributors
 **Initial vertical:** replayable flood-observation decision support
@@ -890,4 +890,67 @@ Canonical architecture; small per-lane task board; locked dependencies; setup/la
 
 Implementation guidance consulted: [React application setup](https://react.dev/learn/creating-a-react-app), [FastAPI background-task boundary](https://fastapi.tiangolo.com/tutorial/background-tasks/), and [SSE reconnect/event behavior](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). These support the implementation choices; they do not validate the flood model or source data.
 
-Implementation has started under a four-hour delivery constraint. The [README](../README.md) is the source of truth for shipped behavior, local launch commands and current limitations. The [implementation contract](IMPLEMENTATION_CONTRACT.md) specifies the narrower initial API. Distributed leases, adaptive runtime agents, live providers, independent scientific evaluation and public deployment are not established by this architecture document.
+The [README](../README.md) is the source of truth for shipped behavior and local launch commands. The [implementation contract](IMPLEMENTATION_CONTRACT.md) preserves the initial API and its additive real-data upgrade. Architecture text alone does not establish validation; measured checks and source manifests do.
+
+## 28. Implemented capability upgrade and teammate map
+
+### 28.1 Working execution path
+
+The factory has a source-adapter boundary and a shared workbench rather than a hard-coded downstream application. `pipeline.run_pipeline` preserves reproducible fixture/CSV paths and dispatches `flood-benchmark` to `benchmark_pipeline.run_benchmark_pipeline`. The benchmark coordinator composes `benchmark.prepare_flood_benchmark`, `workbench.train_candidates`, `blindspots.investigate` and `geodata.export_prediction_rasters`. Reuse these interfaces for new source adapters; source-specific data preparation must return aligned features, targets, event groups, geographic coordinates, split assignments and provenance. A new adapter needs explicit source/label semantics and offline fixtures before registration in `api.RECIPES` and `MissionSpec`.
+
+```mermaid
+flowchart LR
+  P[Reviewed registered plan] --> I[Public source adapter]
+  I --> A[CRS / grid / validity checks]
+  A --> D[Freeze event-disjoint splits]
+  D --> B[Frequency baseline]
+  D --> L[Logistic]
+  D --> F[Random forest]
+  D --> G[Gradient boosting]
+  D --> N[Neural MLP]
+  B & L & F & G & N --> S[Select on development only]
+  S --> E[Report shared final evaluation]
+  E --> X[Parallel diagnostic leads]
+  X --> C[Bounded measured child checks]
+  C --> Y[Optional evidence-cited synthesis]
+  Y --> R[Deterministic benchmark gates]
+  R --> O[Models / rasters / manifest]
+```
+
+One supervisor claims one run at a time. Model candidates use a three-thread pool, each forest uses one internal worker, and diagnostic leads/proposal calls use separate bounded pools. Phase pools join before moving forward. Concurrent tasks append `node:` events through transactional SQLite writes; they do not inflate the seven-stage completion counter. The browser counts observed task overlap from persisted starts/ends, displays unresolved nodes as queued, and preserves failure/retry history. It never stretches computation to fill an animation.
+
+### 28.2 Real source and geography
+
+The initial registered real adapter uses original Sen1Floods11 v1.1 public **hand labels** with paired Sentinel-1 VV/VH radar. Protocol v2 selects 12 pairs deterministically from official split tables: three training events with two chips each, two development events with one each, and two evaluation events with two each. Assignments and chip hashes are frozen before reading label distributions or fitting models. No chip is replaced to improve class coverage or a score. Insufficient coverage withholds a release.
+
+Rasterio validates paired grid/CRS/affine compatibility, with a documented tiny affine serialization tolerance. Features are VV dB, VH dB and their difference; sampled pixel centers use the source affine and true coordinate transformation to WGS84. Sensor-invalid pixels and unknown labels remain distinct: unknown labels cannot enter fitting/evaluation, while sensor-valid unlabeled pixels can receive raster inference. Output probability GeoTIFFs preserve source CRS/transform/nodata. PNGs are pixel previews; GeoJSON supplies geographic footprints and sampled points. The UI distinguishes these from the old schematic fixture grid.
+
+The network reader enforces a bounded source budget, records hashes/URLs/acquisition/grid metadata, checks cached bytes, and retries transient failures only within a fixed budget. The source cache is ignored by git. Consult [DATA_SOURCES.md](DATA_SOURCES.md) for licensing/citation cautions. The benchmark is retrospective water classification; its `issue_time` field is recorded context, not a historical label-availability claim. A prospective pipeline needs explicit observation and label availability records.
+
+### 28.3 Models and the app boundary
+
+All candidates fit only training rows, including median preprocessing/scaling. The winner is fixed from development Brier scores before final evaluation is opened. Every successful candidate then reports metrics on the same evaluation indices. The frequency baseline remains eligible to win; a failed optional model is recorded and isolated. PyTorch is optional and uses only a detected or explicitly available CPU/MPS/CUDA device. Neural epochs/device come from actual execution.
+
+Portable JSON stores coefficients, fitted tree arrays or neural weights plus preprocessing. `scoring.py` is an independent standard-library consumer; parity tests compare its predictions with trained estimators. Exported artifacts contain data, not generated source or pickled executable objects. A downstream application supplies named features, consumes a selected model and release manifest, and treats unavailable required evidence as unknown. Building such an application does not change the factory's evidence or promotion policy.
+
+### 28.4 Constrained live agents and human requests
+
+`agents.py` calls the Responses API using server environment credentials, strict output schemas, bounded inputs/output tokens, timeouts and `store:false`. Brief interpretation proposes only registered executable recipes/model IDs and flags unsupported requirements. Applying a proposal changes a draft; the operator still reviews and launches it. Missing information becomes a persisted decision card, and a required card pauses its dependent stage until answered. Local keyword planning is explicitly labelled as local rules.
+
+On an enabled benchmark run, three small-model leads propose allowlisted development feature/slice checks concurrently. Deterministic code validates and measures proposals; no model-generated number is accepted as a metric. The larger synthesis step cites supplied card IDs, and unknown citations invalidate its output. Provider errors remain visible, with credentials and upstream response bodies excluded. The pipeline can still produce deterministic evidence when optional AI is unavailable. The default per-run budget is four calls of at most 1,200 output tokens each; planning is one separate user-triggered call. This is bounded investigation, not unrestricted autonomous research or arbitrary code execution.
+
+### 28.5 Promotion, repair and honest limits
+
+Benchmark policy requires published hand-label provenance, no cross-split event leakage, adequate evaluation samples, both-class coverage in development/evaluation, multiple evaluation events, improvement over the training-frequency baseline and no failed measured diagnostic. An inconclusive coverage gate withholds promotion. Temporal limitations remain visible; this recipe makes no forecast claim. `benchmark_pass` means the declared small benchmark policy passed, with scope `public_flood_benchmark_subset_only`.
+
+`operational_decision` remains separately gated. A public radar-water benchmark cannot establish local flood extent truth, road passability, real-time warning skill or broad geographic generalization. Independent reviewed operational evidence is a required new input. Uploaded-label review records source/license/reviewer/method against the dataset checksum; an attestation does not become independent truth.
+
+Implemented repairs are bounded and validated: transient-download retry, checksum-mismatch redownload, capped convergence retry, and isolation of an optional failed candidate. Diagnosing a blind spot is recorded as a diagnostic action rather than silently changing data or model labels. Arbitrary failures cannot be repaired safely by a universal promise. Distributed leases, stage caches, remote GPU job scheduling, account/authentication systems and public hosting remain separate implementation work.
+
+### 28.6 Verification and ownership
+
+- Data/source adapter: `benchmark.py`, `geodata.py`, offline `test_geodata.py`, real download smoke and `DATA_SOURCES.md`.
+- ML/diagnostics: `workbench.py`, `blindspots.py`, concurrency/selection/proposal/repair tests, exported-model parity tests.
+- Orchestration: `benchmark_pipeline.py`, `worker.py`, `store.py`, API tests for persisted nodes, requests, provenance and truthful provider failures.
+- Product: FactoryHome/project routes, `FactoryModules` orbital graph, `SpaceBackdrop`, `GeographicEvidence`, coordinator and label-review cards; browser launch/reload/wait/retry/motion journeys.
+- Reproduction: locked dependencies, `scripts/benchmark_smoke.py`, optional PyTorch backend and optional real-data browser journey. Current measured results belong in [BUILD_STATUS.md](BUILD_STATUS.md), not in hard-coded interface values.

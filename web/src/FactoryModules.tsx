@@ -25,7 +25,20 @@ export type RunLike = {
   error?: unknown;
   updated_at?: string;
 };
+export type RuntimeNode = {
+  id: string;
+  label: string;
+  parent?: string | null;
+  status?: string;
+  detail?: string;
+};
+export type RuntimeEdge = { source: string; target: string };
 export type ResultLike = {
+  runtime_graph?: {
+    nodes: RuntimeNode[];
+    edges: RuntimeEdge[];
+    execution_mode?: string;
+  };
   dataset?: {
     id?: string;
     sha256?: string;
@@ -255,6 +268,331 @@ function branchOutputState(
   return "queued";
 }
 
+function moduleForNodeId(id: string): FactoryModuleId | null {
+  const value = id.toLowerCase();
+  if (value.includes("train")) return "training";
+  if (
+    value.includes("verify") ||
+    value.includes("test") ||
+    value.includes("blindspot")
+  )
+    return "testing";
+  if (value.includes("dataset") || value.includes("split")) return "datasets";
+  if (
+    value.includes("ingest") ||
+    value.includes("align") ||
+    value.includes("evidence")
+  )
+    return "evidence";
+  if (value.includes("release") || value.includes("gate")) return "release";
+  if (value.includes("spec") || value.includes("plan")) return "planning";
+  return null;
+}
+function nodeEventState(type = "") {
+  const event = type.toLowerCase();
+  if (event.includes("fail") || event.includes("error")) return "failed";
+  if (event.includes("wait")) return "waiting_for_input";
+  if (event.includes("start") || event.includes("running")) return "running";
+  if (
+    event.includes("complete") ||
+    event.includes("succeed") ||
+    event.includes("success") ||
+    event.includes("finish")
+  )
+    return "succeeded";
+  if (event.includes("skip")) return "skipped";
+  return null;
+}
+const concurrentMode = (mode?: string) =>
+  !!mode && /parallel|concurrent/i.test(mode);
+function runtimeGraphState(
+  moduleId: FactoryModuleId,
+  graph: NonNullable<ResultLike["runtime_graph"]>,
+  events: EventLike[],
+) {
+  const nodes = graph.nodes.filter(
+    (node) => moduleForNodeId(node.id) === moduleId,
+  );
+  const ids = new Set(nodes.map((n) => n.id));
+  const relevant = events
+    .filter((e) => e.stage_id && ids.has(e.stage_id))
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const states = new Map(nodes.map((n) => [n.id, n.status || "queued"]));
+  const active = new Set(
+    nodes.filter((n) => n.status === "running").map((n) => n.id),
+  );
+  let peak = active.size;
+  const failedNodes = new Set(
+    nodes.filter((n) => n.status === "failed").map((n) => n.id),
+  );
+  for (const event of relevant) {
+    let state =
+      nodeEventState(event.type) ||
+      nodeEventState(String(event.payload?.status || ""));
+    if (!event.stage_id || !state) continue;
+    if (state === "failed") failedNodes.add(event.stage_id);
+    if (state === "succeeded" && failedNodes.has(event.stage_id))
+      state = "recovered";
+    states.set(event.stage_id, state);
+    if (state === "running") active.add(event.stage_id);
+    else active.delete(event.stage_id);
+    peak = Math.max(peak, active.size);
+  }
+  return {
+    nodes,
+    edges: graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target)),
+    states,
+    peak,
+    active: [...active],
+    events: relevant,
+  };
+}
+
+function RuntimeOrbitGraph({
+  nodes,
+  edges,
+  states,
+  peak,
+  active,
+  selected,
+  onSelect,
+  mode,
+}: {
+  nodes: RuntimeNode[];
+  edges: RuntimeEdge[];
+  states: Map<string, string>;
+  peak: number;
+  active: string[];
+  selected: string | null;
+  onSelect: (id: string) => void;
+  mode?: string;
+}) {
+  const positions = new Map<string, { x: number; y: number }>();
+  const parents = new Map<string, string[]>();
+  edges.forEach((e) =>
+    parents.set(e.target, [...(parents.get(e.target) || []), e.source]),
+  );
+  const depths = new Map<string, number>();
+  const depthOf = (id: string, seen = new Set<string>()): number => {
+    if (depths.has(id)) return depths.get(id)!;
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    const ps = parents.get(id) || [];
+    const d = ps.length
+      ? Math.max(...ps.map((p) => depthOf(p, new Set(seen)) + 1))
+      : 0;
+    depths.set(id, d);
+    return d;
+  };
+  nodes.forEach((n) => depthOf(n.id));
+  const levels = new Map<number, RuntimeNode[]>();
+  nodes.forEach((n) =>
+    levels.set(depths.get(n.id) || 0, [
+      ...(levels.get(depths.get(n.id) || 0) || []),
+      n,
+    ]),
+  );
+  const widestLevel = Math.max(
+    1,
+    ...Array.from(levels.values(), (row) => row.length),
+  );
+  const canvasWidth = Math.max(600, 180 + widestLevel * 160);
+  const maxDepth = Math.max(0, ...depths.values());
+  const nodeTop = 112,
+    levelGap = 112,
+    joinY = nodeTop + (maxDepth + 1) * levelGap;
+  const canvasHeight = Math.max(340, joinY + 68);
+  levels.forEach((row, depth) =>
+    row.forEach((node, index) =>
+      positions.set(node.id, {
+        x:
+          row.length === 1
+            ? canvasWidth / 2
+            : 90 + (index * (canvasWidth - 180)) / (row.length - 1),
+        y: nodeTop + depth * levelGap,
+      }),
+    ),
+  );
+  const incoming = new Set(edges.map((e) => e.target)),
+    outgoing = new Set(edges.map((e) => e.source));
+  const roots = nodes.filter((n) => !incoming.has(n.id)),
+    sinks = nodes.filter((n) => !outgoing.has(n.id));
+  const joins =
+    nodes.length > 1
+      ? sinks.map((n) => ({ source: n.id, target: "__join" }))
+      : [];
+  const paths = [
+    ...edges,
+    ...roots.map((n) => ({ source: "__root", target: n.id })),
+    ...joins,
+  ];
+  const rootPos = { x: canvasWidth / 2, y: 30 },
+    joinPos = { x: canvasWidth / 2, y: joinY };
+  const point = (id: string) =>
+    id === "__root"
+      ? rootPos
+      : id === "__join"
+        ? joinPos
+        : positions.get(id) || { x: 300, y: 130 };
+  const stateColor = (s: string) =>
+    s === "succeeded" || s === "recovered"
+      ? "#91e2b4"
+      : s === "running"
+        ? "#72e5f2"
+        : s === "failed"
+          ? "#ff929b"
+          : s === "waiting_for_input" || s === "waiting" || s === "inconclusive"
+            ? "#ffd18a"
+            : "#8290a6";
+  const concurrent = peak > 1;
+  return (
+    <div
+      className="fm-orbit-graph"
+      role="region"
+      tabIndex={0}
+      aria-label="Connected runtime graph"
+      style={
+        {
+          "--orbit-height": `${canvasHeight}px`,
+          "--orbit-width": `${canvasWidth}px`,
+        } as React.CSSProperties
+      }
+    >
+      <div className="fm-orbit-canvas">
+        <svg
+          className="fm-orbit-lines"
+          viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="orbit-edge" x1="0" x2="1">
+              <stop stopColor="#72e5f2" stopOpacity=".56" />
+              <stop offset="1" stopColor="#b9acff" stopOpacity=".58" />
+            </linearGradient>
+          </defs>
+          {[...paths].map((edge, i) => {
+            const a = point(edge.source),
+              b = point(edge.target);
+            return (
+              <path
+                key={`${edge.source}-${edge.target}-${i}`}
+                d={`M${a.x} ${a.y} C${a.x} ${(a.y + b.y) / 2},${b.x} ${(a.y + b.y) / 2},${b.x} ${b.y}`}
+                className={`fm-orbit-edge ${states.get(edge.source) === "succeeded" ? "traversed" : ""}`}
+              />
+            );
+          })}
+          {nodes.map((n) => {
+            const p = point(n.id);
+            return (
+              <ellipse
+                key={`ring-${n.id}`}
+                cx={p.x}
+                cy={p.y}
+                rx="54"
+                ry="21"
+                transform={`rotate(-16 ${p.x} ${p.y})`}
+                className="fm-planet-orbit"
+              />
+            );
+          })}
+        </svg>
+        <div
+          className="fm-orbit-root"
+          style={{ left: rootPos.x, top: rootPos.y }}
+        >
+          <span className="fm-planet-core">✦</span>
+          <span>
+            <b>
+              {concurrentMode(mode)
+                ? "Concurrent candidate set"
+                : "Factory input"}
+            </b>
+            <small>
+              {concurrent
+                ? `${peak} tasks overlapped · ${active.length} active now`
+                : concurrentMode(mode)
+                  ? "Declared concurrent · overlap not observed"
+                  : "Connected dependency graph"}
+            </small>
+          </span>
+        </div>
+        {nodes.map((n) => {
+          const p = point(n.id),
+            state = states.get(n.id) || n.status || "queued";
+          return (
+            <button
+              key={n.id}
+              type="button"
+              aria-pressed={selected === n.id}
+              aria-label={`${n.label}: ${statusLabel(state)}. Select runtime node.`}
+              title={`${n.label} · ${statusLabel(state)}`}
+              className={`fm-planet-node ${state} ${selected === n.id ? "selected" : ""}`}
+              style={{ left: p.x, top: p.y }}
+              onClick={() => onSelect(n.id)}
+            >
+              <i
+                className="fm-planet"
+                style={
+                  { "--planet-color": stateColor(state) } as React.CSSProperties
+                }
+              >
+                <b>
+                  {state === "succeeded"
+                    ? "✓"
+                    : state === "recovered"
+                      ? "↺"
+                      : state === "failed"
+                        ? "!"
+                        : state === "running"
+                          ? "◌"
+                          : state === "waiting_for_input"
+                            ? "Ⅱ"
+                            : "·"}
+                </b>
+              </i>
+              <span>
+                <strong>{n.label}</strong>
+                <small>{statusLabel(state)}</small>
+              </span>
+            </button>
+          );
+        })}
+        {nodes.length > 1 && (
+          <div
+            className={`fm-orbit-join ${nodes.some((n) => states.get(n.id) === "failed") ? "failed" : ""}`}
+            style={{ left: joinPos.x, top: joinPos.y }}
+          >
+            <b>◇</b>
+            <span>Join / recorded outputs</span>
+          </div>
+        )}
+        <div className="fm-orbit-mode">
+          <span className={concurrent ? "parallel" : ""}>
+            {concurrent
+              ? "Observed concurrent execution"
+              : concurrentMode(mode)
+                ? "Declared concurrent · not observed"
+                : "Sequential runtime"}
+          </span>
+          <small>
+            {nodes.length} runtime nodes · {edges.length} persisted edges
+          </small>
+        </div>
+        {selected && nodes.find((n) => n.id === selected) && (
+          <div className="fm-orbit-selection">
+            <b>{nodes.find((n) => n.id === selected)?.label}</b>
+            <small>
+              {nodes.find((n) => n.id === selected)?.detail ||
+                "Node state comes from the runtime graph and persisted node events."}
+            </small>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ModuleDeck({
   run,
   onSelect,
@@ -336,7 +674,7 @@ export function ModuleDeck({
           Planned path
         </span>
         <span className="fm-sequential">
-          Branch structure · sequential runtime
+          Dependency path · node events show task overlap
         </span>
       </div>
       <div className="fm-track-wrap">
@@ -475,7 +813,13 @@ export function ModuleDetail({
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
-  useEffect(() => setSelectedBranch(null), [moduleId, run?.run_id]);
+  const [selectedRuntimeNode, setSelectedRuntimeNode] = useState<string | null>(
+    null,
+  );
+  useEffect(() => {
+    setSelectedBranch(null);
+    setSelectedRuntimeNode(null);
+  }, [moduleId, run?.run_id]);
   useEffect(() => {
     if (!onClose) return;
     const prior = document.activeElement as HTMLElement | null;
@@ -514,13 +858,89 @@ export function ModuleDetail({
     relevant = module.stages
       .map((id) => run?.stages.find((s) => s.id === id))
       .filter((x): x is ModuleStage => !!x);
-  const scopedEvents = events.filter((e) =>
-    module.stages.includes(e.stage_id || ""),
+  const scopedEvents = events.filter(
+    (e) =>
+      module.stages.includes(e.stage_id || "") ||
+      (e.stage_id?.startsWith("node:") &&
+        moduleForNodeId(e.stage_id) === module.id),
   );
   const models = result?.models || [],
     cards = result?.test_cards || [],
     release = result?.release,
     dataset = result?.dataset;
+  const recordedGraph = result?.runtime_graph;
+  const eventNodeIds = [
+    ...new Set(
+      scopedEvents
+        .map((e) => e.stage_id)
+        .filter((id): id is string => !!id && id.startsWith("node:")),
+    ),
+  ];
+  const graphNodes: RuntimeNode[] = recordedGraph?.nodes?.length
+    ? recordedGraph.nodes
+    : eventNodeIds.map((id) => ({
+        id,
+        label:
+          id.split(":").at(-1)?.split(".").at(-1)?.replaceAll("_", " ") || id,
+        detail: scopedEvents.filter((e) => e.stage_id === id).at(-1)?.message,
+      }));
+  const graphEdges = recordedGraph?.edges || [];
+  const runtime = runtimeGraphState(
+    module.id,
+    {
+      nodes: graphNodes,
+      edges: graphEdges,
+      execution_mode: recordedGraph?.execution_mode,
+    },
+    scopedEvents,
+  );
+  const fallbackNodes: RuntimeNode[] = module.branches.map((label, index) => ({
+    id: `${module.id}:branch:${index}`,
+    label,
+    detail: "Branch structure · no independent task execution asserted",
+  }));
+  const attentionStage = module.stages
+    .map((id) => run?.stages.find((s) => s.id === id))
+    .find(
+      (s) =>
+        s &&
+        ["running", "failed", "waiting_for_input"].includes(s.status || ""),
+    );
+  const legacyStageNode: RuntimeNode[] =
+    !runtime.nodes.length && attentionStage
+      ? [
+          {
+            id: `stage:${attentionStage.id}`,
+            label: attentionStage.name,
+            status: attentionStage.status,
+            detail: attentionStage.detail,
+          },
+        ]
+      : [];
+  const orbitNodes = runtime.nodes.length
+    ? runtime.nodes
+    : legacyStageNode.length
+      ? [...legacyStageNode, ...fallbackNodes]
+      : fallbackNodes;
+  const orbitStates = runtime.nodes.length
+    ? runtime.states
+    : new Map(
+        orbitNodes.map((node, index) => [
+          node.id,
+          node.status ||
+            branchOutputState(
+              module,
+              index - legacyStageNode.length,
+              result,
+              events,
+            ),
+        ]),
+      );
+  const orbitEdges = runtime.edges.length
+    ? runtime.edges
+    : orbitNodes
+        .filter((n) => n.parent && orbitNodes.some((p) => p.id === n.parent))
+        .map((n) => ({ source: n.parent!, target: n.id }));
   return (
     <div
       className={onClose ? "fm-detail-backdrop" : "fm-detail-inline"}
@@ -576,13 +996,23 @@ export function ModuleDetail({
             {statusLabel(state)}
           </span>
           <span className="fm-sequential">
-            Structured branches · one stage at a time
+            Dependency paths · overlap only from persisted node events
           </span>
         </div>
         <div
-          className="fm-branch-graph"
+          className="fm-branch-graph has-orbit"
           aria-label={`${module.title} branch graph`}
         >
+          <RuntimeOrbitGraph
+            nodes={orbitNodes}
+            edges={orbitEdges}
+            states={orbitStates}
+            peak={runtime.peak}
+            active={runtime.active}
+            selected={selectedRuntimeNode}
+            onSelect={setSelectedRuntimeNode}
+            mode={recordedGraph?.execution_mode}
+          />
           <div className={`fm-branch-root ${state}`}>
             <b>{module.title}</b>
             <small>
@@ -894,6 +1324,29 @@ export function ModuleDetail({
             )}
           </div>
         )}
+        {module.id !== "evidence" &&
+          scopedEvents.some((e) => e.stage_id?.startsWith("node:")) && (
+            <div className="fm-detail-section">
+              <span className="fm-eyebrow">NODE EVENT HISTORY / PERSISTED</span>
+              {scopedEvents
+                .filter((e) => e.stage_id?.startsWith("node:"))
+                .slice(-16)
+                .reverse()
+                .map((e) => (
+                  <div
+                    className={`fm-event ${nodeEventState(e.type) || ""}`}
+                    key={`${e.run_id || run?.run_id}:${e.seq}`}
+                  >
+                    <code>#{String(e.seq || 0).padStart(3, "0")}</code>
+                    <span>
+                      <b>{e.stage_id?.split(":").at(-1)}</b>
+                      <small>{e.message || e.type || "Node event"}</small>
+                    </span>
+                    <time>{formatTime(e.emitted_at)}</time>
+                  </div>
+                ))}
+            </div>
+          )}
         {state === "failed" && (
           <div className="fm-inline-error">
             <b>Recorded failure</b>

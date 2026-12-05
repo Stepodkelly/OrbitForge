@@ -1,4 +1,51 @@
-# First local factory delivery — 5 December 2026
+# Verified factory capability upgrade — 5 December 2026
+
+## Current delivery
+
+The local factory now has a working real public radar-water benchmark alongside the original fixture/CSV paths. Code was written independently; only original public benchmark **data** is fetched. See the [architecture upgrade](ARCHITECTURE.md#28-implemented-capability-upgrade-and-teammate-map), [source protocol](DATA_SOURCES.md), [README](../README.md) and [setup](SETUP_CHECKLIST.md).
+
+| Requested area | Implemented behavior | Remaining boundary |
+|---|---|---|
+| Real data / labels | Sen1Floods11 original hand-labelled radar pairs; checksum-recorded sources; uploaded-label provenance/reviewer records | Source labels have dataset limitations; reviewer attestation is not independent validation |
+| Geographic processing | Actual CRS/grid/affine validation, true pixel coordinates, full sensor-valid prediction GeoTIFFs, PNG previews, GeoJSON | One registered radar adapter; no arbitrary satellite-provider system or road-safety inference |
+| Model breadth | Five concurrent candidates; CPU neural MLP and optional real PyTorch gradient training on available CPU/MPS/CUDA | Binary numerical classification; no CNN segmentation training or remote GPU-job service |
+| Natural language | Structured live planning into registered executable recipes/model choices; local rules clearly distinguished; reviewed draft before launch | Arbitrary generated pipelines/code are unsupported and flagged |
+| Runtime agents | Server-only Responses adapter, three concurrent small-model proposal calls, larger evidence-cited synthesis, bounded calls/tokens/timeouts | Live-provider wiring is contract-tested; a successful funded-key run is not yet verified |
+| Parallel execution | Actual three-worker candidate pool, concurrent diagnostic leads/proposals, durable node-event overlap | Top-level DAG phases and run queue remain supervised sequentially in one process |
+| Testing | Measured adaptive parent-constrained slice branches, dropout localization, depth/check/sample bounds and proposal allowlists | Retrospective benchmark has no verified observation/label availability semantics; temporal claims remain inconclusive |
+| Recovery | Network retries including partial-byte accounting, checksum-corruption redownload, convergence retry with validation, optional-candidate isolation | No universal arbitrary failure repair; no label/split changes to manufacture success |
+| Release | Measured class/event coverage, baseline improvement, diagnostic and independent portable-export gates; `benchmark_pass` / `benchmark_withheld` | Operational promotion still requires independent operational validation |
+| UI | Factory/project pages, stateful connected planets, branching/joining paths, failed/waiting/recovered states, twinkling/shooting stars and nebula, pause/reduced motion, geographic evidence and human request cards | Backdrop is decorative; only recorded node/stage events convey execution |
+
+## Measured real-data verification
+
+Protocol v2 selects 12 predetermined chips across seven disjoint events before reading labels or model outcomes. Fresh source fetch: **20,431,070 bytes**, below 64 MiB. Seed 42, 1,200 sampled pixels:
+
+| Partition | Events | Non-water | Water |
+|---|---|---:|---:|
+| Train | Ghana, India, Somalia | 502 | 98 |
+| Development | Spain, Sri-Lanka | 132 | 68 |
+| Evaluation | Nigeria, Paraguay | 342 | 58 |
+
+The development-selected logistic model measured evaluation Brier **0.057452**, versus frequency baseline **0.124311**, on the same 400 evaluation pixels. Its measured accuracy was 0.935; this is a small event-held-out benchmark result, not general flood-detection accuracy. All five candidates fit; a separate actual PyTorch run completed **80 epochs on Apple MPS**. JSON-only independent inference reproduced every candidate's reported evaluation Brier within the declared tolerance. Each run exported 25 checksummed artifacts, including four evaluation GeoTIFFs and four previews. A persisted HTTP run recorded **three overlapping training tasks**.
+
+The earlier four-chip prototype had a one-class evaluation sample. It was rejected as insufficient coverage and prompted a versioned, fixed larger source protocol plus explicit coverage gates; no chips are replaced based on performance. The v2 run passed its benchmark policy. Operational promotion remains separately `insufficient_evidence`.
+
+## Verification commands and results
+
+- `uv run pytest -q`: **58 passed** locally, including real-raster fixture checks, source budget/retry recovery, immutable decisions, in-stage checkpoints, queue capacity, concurrent model fitting, truthful terminal-event timing, development-only selection, adaptive branches, required-diagnostic gates and independent candidate inference. Optional PyTorch parity runs when installed; CI may skip that test without the compute extra.
+- `npm --prefix web run build`: TypeScript and production build pass.
+- Full Playwright suite with `ORBITFORGE_LIVE_BENCHMARK=1`: **11 passed**, including the real-data journey's actual launch, loaded raster previews, GeoTIFF links, recorded concurrency and project reload. Normal offline CI runs the ten remaining journeys and skips the network opt-in.
+- `uv run python scripts/benchmark_smoke.py --backend torch --device auto --output data/runtime/final-benchmark-verification`: real public benchmark completed; Apple MPS, 80 epochs, independent model parity and artifact hash checks passed.
+- Screenshots were inspected for home, orbital training and real geographic evidence. Browser inspection confirmed changing star opacity and no page errors; mouse/keyboard pause and reduced-motion behavior are checked.
+
+No server OpenAI key was present during these validations. Provider requests were tested through mocked HTTP contracts, including missing credentials, rejected requests, schema validation and unknown evidence citations. **No successful live AI call is claimed.** Configure the chosen server environment credential and enable per-run live investigation to verify that final external integration.
+
+The deprecation warnings and deliberate capped-neural convergence warning do not fail the suite. A convergence retry is accepted only after actual convergence and finite development probabilities; otherwise the candidate is isolated.
+
+## Historical first delivery
+
+The following notes describe the earlier fixture-only checkpoint and are retained as development history. The current delivery above supersedes its capability limitations.
 
 ## Delivered
 

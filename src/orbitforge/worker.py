@@ -58,6 +58,13 @@ class Worker:
         current = {"stage": "spec"}
 
         def emit(stage, status, detail):
+            if (
+                stage.startswith("node:")
+                and len(stage) <= 160
+                and status in {"running", "succeeded", "failed", "skipped"}
+            ):
+                self.store.node_event(rid, stage, status, str(detail)[:2000])
+                return
             if stage not in {x[0] for x in STAGES} or status not in {
                 "running",
                 "succeeded",
@@ -66,7 +73,7 @@ class Worker:
             }:
                 raise ValueError("Pipeline emitted an invalid stage transition")
             current["stage"] = stage if status == "running" else current["stage"]
-            if status == "running":
+            if status in {"running", "succeeded"}:
                 project_id = self.store.project_id_for_run(rid)
                 pending = (
                     self.store.pending_required(project_id, stage_id=stage)
@@ -85,7 +92,8 @@ class Worker:
                     if self._stop.is_set():
                         raise _WorkerStopping()
                     self.store.resume_waiting(rid, stage)
-                    return
+                    if status == "running":
+                        return
             self.store.transition(rid, stage, status, str(detail)[:2000])
 
         try:
@@ -94,11 +102,13 @@ class Worker:
             )  # Deliberately lazy: API can start independently.
 
             enriched = dict(spec)
+            enriched["_cache_dir"] = str(self.store.data_dir / "benchmark-cache")
             if spec.get("dataset_id"):
                 rec = self.store.dataset(spec["dataset_id"])
                 if not rec:
                     raise ValueError("Selected dataset no longer exists")
                 enriched["_csv_path"] = rec["path"]
+                enriched["_label_review"] = self.store.label_review(spec["dataset_id"])
             result = run_pipeline(enriched, out, emit)
             path = out / "result.json"
             tmp = out / "result.json.tmp"

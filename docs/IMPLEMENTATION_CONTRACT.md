@@ -1,5 +1,18 @@
 # First-build frozen interface
 
+**Version note:** this document preserves the initial fixture contract. The additive public benchmark implementation and current routes below supersede its initial "no network" constraint. See [CAPABILITY_UPGRADE.md](CAPABILITY_UPGRADE.md) and the source protocol in [DATA_SOURCES.md](DATA_SOURCES.md).
+
+## Additive real-data contract
+
+- `MissionSpec.recipe_id` also accepts `flood-benchmark`; advanced fields are `model_ids`, `neural_backend:sklearn|torch`, `neural_epochs:10..200`, `device:auto|cpu|mps|cuda`, `use_ai:boolean`.
+- `POST /interpret` and `/projects/{id}/interpret` accept `{brief,live,dataset_available}` and return a reviewable registered pipeline proposal. Project information needs create a required persisted review checkpoint. No arbitrary generated code runs.
+- `GET /compute` reports local sklearn/PyTorch/CUDA/MPS availability. `GET /integrations` reports environment presence and model configuration without keys or unverified claims of provider success.
+- `POST /datasets/{id}/review` records checksum-bound provenance and reviewer attestation; `GET /datasets/{id}` includes it. Attestation is never independent validation.
+- Worker accepts validated `node:` events in addition to the seven stage IDs. Node events append to the durable log without changing stage progress. Events retain retries/errors; UI derives observed overlap from start/end ordering.
+- Benchmark results add `runtime_graph`, `device`, `synthesis`, `repairs`, dataset `class_counts` and `source_manifest`. Models add `development_brier`. Artifacts include portable JSON models, source/split/mission manifests, findings/cards, repair history, evidence synthesis, actual probability GeoTIFFs/PNG previews and geographic GeoJSON.
+- The benchmark chooses on development data, then reports same-row evaluation for every candidate. Release scope is `public_flood_benchmark_subset_only`, decision `benchmark_pass|benchmark_withheld`, policy `flood-benchmark-v2`; separate `operational_decision` remains `insufficient_evidence` without independent operational evidence. Class/event coverage and diagnostic failures cannot be overridden by a model.
+- Live run budget: three independent proposal calls plus one synthesis; each 1,200 max output tokens and 45-second timeout. Missing/refused/invalid providers are explicit. The numerical pipeline can complete without live AI. API plan interpretation is a separate user-triggered call.
+
 This is the implementation contract for the four-hour delivery. Canonical architecture remains the intent; departures must be recorded in README. One coordinator, three workers; disjoint paths, no worker git commits or shared dependency edits.
 
 ## Runtime

@@ -2,19 +2,29 @@
 
 ## Needed for the first local demonstration
 
-No external accounts or API keys. Install `uv` and Node.js 22 or newer. The Python environment and JavaScript dependencies are locked in this repository. The initial preset datasets are generated synthetic engineering fixtures. The generic CSV path accepts your own numeric features and binary target.
+Install `uv` and Node.js 22 or newer. Dependencies are locked. Public Sen1Floods11 radar/hand-label data needs internet access and up to 64 MiB per bounded source fetch; no provider account/key. Fixtures and Custom CSV work offline. Allow persistent disk for registry, source cache and artifacts.
 
 ## Optional next integrations
 
 | Item | When needed | What to prepare |
 |---|---|---|
 | OpenAI API access | Live brief interpretation or diagnostic agent proposals | An API project/key with funded usage and an agreed cost cap; configure securely, never paste keys in chat |
-| Earth observation provider | Actual satellite scenes | Provider account/credentials, pilot region/date, source license, accessible scene assets |
+| Additional earth-observation provider | Sources beyond the implemented public radar benchmark | Provider account/credentials if required, pilot region/date, source license, accessible scene assets |
 | Reviewed labels | Real performance validation | Independent dated labels, event IDs, provenance and permission to use them |
 | Deployment account | Public URL | A host supporting Python, one service process and persistent disk; do not use ephemeral disk for registry/artifacts |
 | Teammate GitHub usernames | Direct write access | Send usernames to repository owner for collaborator invites; public viewing/cloning needs no invite |
 
-The current implementation does not consume any optional keys. The first demo must continue to work without them. Any later live integration needs its own checked source adapter and test evidence.
+## Configure the optional live agent team
+
+The user chose a new credential through the server's `OPENAI_API_KEY` environment variable. Set it securely in the terminal/service that launches `uv run python serve.py`; never put its value in chat, source control, browser fields or command examples. A shell export made after an existing server starts does not update that server. Restart the server from the configured environment when no run is active.
+
+Optional model ID variables: `ORBITFORGE_SMALL_MODEL` (default `gpt-4.1-mini`) and `ORBITFORGE_SYNTHESIS_MODEL` (default `gpt-4.1`). Use models the API project can access. Integration presence means configured, not a verified API response. HTTP 401/403/429, unavailable models, schema refusals/incomplete responses and timeouts appear explicitly; no fake live trace is generated. Provider errors omit response bodies and credentials.
+
+The brief's **Ask AI coordinator** action makes one bounded planning call. For a public benchmark run, enable live investigation to allow at most three parallel small-model proposal calls and one larger synthesis call. Each call caps output at 1,200 tokens with a 45-second timeout, `store:false`, and strict schema validation. Calls send a bounded brief or aggregate development metrics/features and measured cards, not uploaded raw data or evaluation rows. Model summaries are advisory; numerical metrics and release gates remain deterministic code.
+
+## Optional neural accelerator
+
+Run `uv sync --locked --extra dev --extra compute --python 3.12`, then choose PyTorch in the mission form. Auto detection checks CUDA, then Apple MPS, then CPU. An explicit unavailable accelerator is reported as unavailable and the candidate fails visibly. CPU sklearn MLP remains the dependency-light default. `/api/v1/compute` reports actual available backends; no cloud GPU jobs are provisioned.
 
 ## Reusable factory boundary
 

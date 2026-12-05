@@ -294,6 +294,10 @@ def run_pipeline(
     spec: dict[str, Any], output_dir: Path, emit: Callable[[str, str, str], None]
 ) -> dict[str, Any]:
     """Run a deterministic pipeline and return the frozen PipelineResult shape."""
+    if spec.get("recipe_id") == "flood-benchmark":
+        from .benchmark_pipeline import run_benchmark_pipeline
+
+        return run_benchmark_pipeline(spec, output_dir, emit)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     completed: set[str] = set()
@@ -330,6 +334,10 @@ def run_pipeline(
         stage("ingest", "Load fixture observations or configured user CSV")
         if recipe == "custom-csv":
             names, x, y, groups, coords, timeline, limitations = _custom(spec)
+            if spec.get("_label_review", {}).get("status") == "reviewer_attested":
+                limitations[0] = (
+                    "Uploaded label provenance has a recorded reviewer attestation; independent scientific validation is still absent."
+                )
             source_kind = "user_supplied"
             if spec.get("stress") == "sensor_dropout" and len(names) > 1:
                 x[np.random.default_rng(seed + 19).random(len(y)) < 0.45, -1] = np.nan
@@ -659,6 +667,15 @@ def run_pipeline(
             ("release.json", release),
         ]:
             (output_dir / filename).write_bytes(_json_bytes(payload))
+        if source_kind == "user_supplied":
+            (output_dir / "label-review.json").write_bytes(
+                _json_bytes(
+                    spec.get(
+                        "_label_review",
+                        {"status": "unreviewed", "independently_validated": False},
+                    )
+                )
+            )
 
         cells = []
         pred_by_idx = {int(i): float(eval_probs[k]) for k, i in enumerate(eval_idx)}
@@ -702,6 +719,8 @@ def run_pipeline(
             "test-cards.json",
             "release.json",
         ]
+        if source_kind == "user_supplied":
+            artifact_paths.append("label-review.json")
         artifacts = []
         for filename in artifact_paths:
             data = (output_dir / filename).read_bytes()

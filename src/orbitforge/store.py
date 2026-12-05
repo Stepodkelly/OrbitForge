@@ -59,6 +59,7 @@ class Store:
               stage_id TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL, PRIMARY KEY(run_id,seq));
             CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL, row_count INTEGER NOT NULL,
               columns_json TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS label_reviews(dataset_id TEXT PRIMARY KEY REFERENCES datasets(id), review TEXT NOT NULL, reviewed_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, brief TEXT NOT NULL, spec TEXT, plan_id TEXT,
               status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, latest_run_id TEXT);
             CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
@@ -132,7 +133,7 @@ class Store:
                 if found:
                     return found[0], False
             queued = c.execute(
-                "SELECT COUNT(*) FROM runs WHERE status IN ('queued','running')"
+                "SELECT COUNT(*) FROM runs WHERE status IN ('queued','running','waiting_for_input')"
             ).fetchone()[0]
             if queued >= 3:
                 raise RuntimeError("Run queue is full (maximum 3 active jobs)")
@@ -258,6 +259,31 @@ class Store:
             c.execute("UPDATE runs SET updated_at=? WHERE id=?", (now, rid))
             self._event(c, rid, stage, status, detail)
 
+    def node_event(self, rid, node, status, detail):
+        """Concurrent node updates never mutate top-level stage progress."""
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            self._event(c, rid, node, status, detail)
+
+    def save_label_review(self, dataset_id, review):
+        with self.connect() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO label_reviews VALUES(?,?,?)",
+                (dataset_id, json.dumps(review), utcnow()),
+            )
+
+    def label_review(self, dataset_id):
+        with self.connect() as c:
+            row = c.execute(
+                "SELECT review,reviewed_at FROM label_reviews WHERE dataset_id=?",
+                (dataset_id,),
+            ).fetchone()
+        return (
+            {**json.loads(row[0]), "reviewed_at": row[1]}
+            if row
+            else {"status": "unreviewed", "independently_validated": False}
+        )
+
     def finish(self, rid, status, error=None, result=False):
         now = utcnow()
         with self.connect() as c:
@@ -319,7 +345,9 @@ class Store:
             "retry_of": r["retry_of"],
             "project_id": r["project_id"],
             "spec": spec,
-            "mode": "user_dataset"
+            "mode": "public_benchmark"
+            if spec.get("recipe_id") == "flood-benchmark"
+            else "user_dataset"
             if spec.get("recipe_id") == "custom-csv"
             else "synthetic_fixture",
             "status": r["status"],
@@ -427,6 +455,7 @@ class Store:
                 "SELECT kind FROM requests WHERE id=?", (request_id,)
             ).fetchone()
             if req["kind"] == "direction" and answer["option_id"] in {
+                "flood-benchmark",
                 "surface-water",
                 "canopy-stress",
                 "custom-csv",
@@ -439,7 +468,9 @@ class Store:
                     "brief": project["brief"],
                     "recipe_id": answer["option_id"],
                     "seed": 42,
-                    "sample_count": 240,
+                    "sample_count": 1200
+                    if answer["option_id"] == "flood-benchmark"
+                    else 240,
                     "issue_time": now,
                     "stress": "none",
                 }
@@ -535,10 +566,12 @@ class Store:
                     json.dumps(
                         {
                             "option_id": "configure-dataset"
-                            if spec.get("recipe_id") == "custom-csv"
+                            if spec.get("recipe_id")
+                            in {"custom-csv", "flood-benchmark"}
                             else "use-fixture",
-                            "note": "Resolved by validated dataset configuration"
-                            if spec.get("recipe_id") == "custom-csv"
+                            "note": "Resolved by validated dataset/source configuration"
+                            if spec.get("recipe_id")
+                            in {"custom-csv", "flood-benchmark"}
                             else "Preset recipe uses its fixture",
                         }
                     ),

@@ -1,11 +1,90 @@
 import sys
 import time
 import types
+import threading
 
 from fastapi.testclient import TestClient
 
 from orbitforge.api import create_app
 from orbitforge.store import Store
+
+
+def test_waiting_job_counts_toward_queue_capacity(tmp_path):
+    store = Store(tmp_path)
+    store.save_plan("plan", mission())
+    store.create_run("one", "plan", mission())
+    store.wait_for_request("one", "train", "Required input")
+    store.create_run("two", "plan", mission())
+    store.create_run("three", "plan", mission())
+    import pytest
+
+    with pytest.raises(RuntimeError, match="queue is full"):
+        store.create_run("four", "plan", mission())
+
+
+def test_required_checkpoint_added_during_stage_blocks_completion(
+    tmp_path, monkeypatch
+):
+    entered = threading.Event()
+    finish = threading.Event()
+
+    def pipeline(spec, output_dir, emit):
+        for stage in (
+            "spec",
+            "ingest",
+            "align",
+            "dataset",
+            "train",
+            "verify",
+            "release",
+        ):
+            emit(stage, "running", "started")
+            if stage == "train":
+                entered.set()
+                assert finish.wait(3)
+            emit(stage, "succeeded", "done")
+        return {"summary": "done", "artifacts": []}
+
+    monkeypatch.setitem(
+        sys.modules, "orbitforge.pipeline", types.SimpleNamespace(run_pipeline=pipeline)
+    )
+    with TestClient(create_app(tmp_path)) as client:
+        plan = client.post("/api/v1/plans", json=mission()).json()
+        run = client.post("/api/v1/runs", json={"plan_id": plan["plan_id"]}).json()
+        assert entered.wait(3)
+        project = client.post(
+            f"/api/v1/projects/{run['project_id']}/requests",
+            json={
+                "title": "Late training review",
+                "description": "Review candidate before this stage completes",
+                "stage_id": "train",
+                "required": True,
+                "options": [{"id": "continue", "label": "Continue"}],
+            },
+        ).json()
+        req = next(
+            r for r in project["requests"] if r["title"] == "Late training review"
+        )
+        finish.set()
+        waiting = wait_for(
+            client,
+            f"/api/v1/runs/{run['run_id']}",
+            lambda r: r["status"] == "waiting_for_input",
+        )
+        assert (
+            next(s for s in waiting["stages"] if s["id"] == "train")["finished_at"]
+            is None
+        )
+        client.post(
+            f"/api/v1/projects/{run['project_id']}/requests/{req['id']}/answer",
+            json={"option_id": "continue"},
+        )
+        completed = wait_for(
+            client,
+            f"/api/v1/runs/{run['run_id']}",
+            lambda r: r["status"] == "succeeded",
+        )
+        assert completed["completed_stages"] == 7
 
 
 def mission(**updates):

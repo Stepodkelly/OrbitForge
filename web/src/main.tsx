@@ -4,6 +4,9 @@ import "./styles.css";
 import { FactoryHome } from "./FactoryHome";
 import { ModuleDeck, ModuleDetail } from "./FactoryModules";
 import CoordinatorPanel from "./CoordinatorPanel";
+import GeographicEvidence from "./GeographicEvidence";
+import SpaceBackdrop from "./SpaceBackdrop";
+import LabelReview from "./LabelReview";
 import {
   projectWorkflow,
   type Project,
@@ -70,6 +73,7 @@ type Result = {
     accuracy: number | null;
     n_evaluation: number;
     artifact: string;
+    development_brier?: number;
   }[];
   test_cards: {
     id: string;
@@ -91,6 +95,16 @@ type Result = {
     scope: string;
     limitations: string[];
     gates: { name: string; status: string; detail: string }[];
+    operational_decision?: string;
+    operational_reason?: string;
+    evaluation_confusion?: {
+      water_recall: number | null;
+      nonwater_recall: number | null;
+      true_positive: number;
+      false_positive: number;
+      true_negative: number;
+      false_negative: number;
+    };
   };
   cells: {
     id: string;
@@ -110,6 +124,22 @@ type Result = {
     media_type: string;
   }[];
   summary: string;
+  synthesis?: {
+    status: string;
+    mode: string;
+    summary?: string;
+    detail?: string;
+    cited_card_ids?: string[];
+    unresolved?: string[];
+    recommended_next_action?: string;
+  };
+  repairs?: { action?: string; detail?: string; [key: string]: unknown }[];
+  device?: {
+    backend?: string;
+    actual_device?: string;
+    gradient_epochs?: number | null;
+    detail?: string;
+  };
 };
 type Event = {
   run_id: string;
@@ -121,6 +151,13 @@ type Event = {
 };
 
 const API = "/api/v1";
+const candidateChoices = [
+  ["frequency-baseline", "Frequency baseline"],
+  ["logistic-challenger", "Logistic"],
+  ["random-forest", "Random forest"],
+  ["gradient-boosting", "Gradient boosting"],
+  ["neural-mlp", "Neural MLP"],
+];
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(API + path, {
     ...init,
@@ -171,6 +208,17 @@ function OrbitMark() {
     </span>
   );
 }
+function recoveryDescription(record: Record<string, unknown>) {
+  const action = String(record.action || record.type || "Recorded action");
+  const subject = String(record.model_id || record.asset || "");
+  if (action === "branch_diagnostic")
+    return "Expanded a measured diagnostic into a narrower slice; training data and model stayed unchanged.";
+  if (action === "retry_with_capped_iteration_budget")
+    return `${subject}: retried training with ${record.to} iterations. ${record.validated ? "Convergence and predictions verified." : "Validation did not pass."}`;
+  if (action === "discard_failed_optional_candidate")
+    return `${subject}: isolated a failed optional candidate. ${record.reason || ""}`;
+  return `${subject ? subject + ": " : ""}${action.replaceAll("_", " ")}${record.attempts ? ` · ${record.attempts} attempts` : ""}${record.reason ? ` · ${record.reason}` : ""}`;
+}
 function App() {
   const [health, setHealth] = useState<"checking" | "online" | "offline">(
     "checking",
@@ -178,7 +226,7 @@ function App() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [selected, setSelected] = useState<
-    "surface-water" | "canopy-stress" | "custom-csv"
+    "surface-water" | "canopy-stress" | "custom-csv" | "flood-benchmark"
   >("surface-water");
   const [name, setName] = useState("Surface water · pilot replay");
   const [brief, setBrief] = useState(
@@ -188,6 +236,23 @@ function App() {
   const [sampleCount, setSampleCount] = useState(480);
   const [issueTime, setIssueTime] = useState(initialTime());
   const [stress, setStress] = useState<Spec["stress"]>("none");
+  const [useAI, setUseAI] = useState(false);
+  const [modelIds, setModelIds] = useState<string[]>(
+    candidateChoices.map(([id]) => id),
+  );
+  const [neuralBackend, setNeuralBackend] = useState<"sklearn" | "torch">(
+    "sklearn",
+  );
+  const [device, setDevice] = useState<"auto" | "cpu" | "mps" | "cuda">("auto");
+  const [neuralEpochs, setNeuralEpochs] = useState(80);
+  const [proposal, setProposal] = useState<{
+    recipe_id: Spec["recipe_id"];
+    model_ids: string[];
+    rationale: string;
+    mode: string;
+    information_needed: string[];
+    unsupported_requirements: string[];
+  } | null>(null);
   const [dataset, setDataset] = useState<{
     dataset_id: string;
     name: string;
@@ -381,6 +446,15 @@ function App() {
         ? new Date(issueTime).toISOString()
         : "",
       stress,
+      ...(selected === "flood-benchmark"
+        ? {
+            model_ids: modelIds,
+            use_ai: useAI,
+            neural_backend: neuralBackend,
+            neural_epochs: neuralEpochs,
+            device,
+          }
+        : {}),
       ...(selected === "custom-csv" && dataset
         ? {
             dataset_id: dataset.dataset_id,
@@ -397,6 +471,11 @@ function App() {
       sampleCount,
       issueTime,
       stress,
+      useAI,
+      neuralBackend,
+      neuralEpochs,
+      device,
+      modelIds,
       dataset,
       target,
       features,
@@ -421,6 +500,7 @@ function App() {
     Number.isFinite(Date.parse(issueTime)) &&
     features.length <= 12 &&
     customValid &&
+    (selected !== "flood-benchmark" || modelIds.length >= 2) &&
     health === "online" &&
     !busy;
 
@@ -507,6 +587,26 @@ function App() {
       setBusy(false);
     }
   }
+  async function interpretBrief(live: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      const p = await request<NonNullable<typeof proposal>>(
+        project ? `/projects/${project.project_id}/interpret` : "/interpret",
+        {
+          method: "POST",
+          body: JSON.stringify({ brief, live, dataset_available: !!dataset }),
+        },
+      );
+      setProposal(p);
+      if (project)
+        setProject(await request<Project>(`/projects/${project.project_id}`));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function launch() {
     if (!plan) return;
     setBusy(true);
@@ -584,6 +684,12 @@ function App() {
     setSeed(s?.seed ?? 42);
     setSampleCount(s?.sample_count ?? 480);
     setStress(s?.stress || "none");
+    setUseAI(s?.use_ai || false);
+    setModelIds(s?.model_ids || candidateChoices.map(([id]) => id));
+    setNeuralBackend(s?.neural_backend || "sklearn");
+    setNeuralEpochs(s?.neural_epochs || 80);
+    setDevice(s?.device || "auto");
+    setProposal(null);
     const t = new Date(s?.issue_time || "2026-01-20T00:00:00Z");
     setIssueTime(
       new Date(t.getTime() - t.getTimezoneOffset() * 60000)
@@ -742,7 +848,13 @@ function App() {
           <select
             aria-label="Recipe"
             value={selected}
-            onChange={(e) => setSelected(e.target.value as typeof selected)}
+            onChange={(e) => {
+              setSelected(e.target.value as typeof selected);
+              if (e.target.value === "flood-benchmark") {
+                setSampleCount(1200);
+                if (stress === "sensor_dropout") setStress("none");
+              }
+            }}
           >
             {recipes.length ? (
               recipes.map((r) => (
@@ -766,7 +878,12 @@ function App() {
             onChange={(e) => setStress(e.target.value as Spec["stress"])}
           >
             <option value="none">None</option>
-            <option value="sensor_dropout">Sensor dropout</option>
+            <option
+              value="sensor_dropout"
+              disabled={selected === "flood-benchmark"}
+            >
+              Sensor dropout (fixture)
+            </option>
             <option value="degraded_candidate">Degraded candidate</option>
           </select>
         </label>
@@ -779,6 +896,60 @@ function App() {
             rows={2}
           />
           <small>{brief.length} / 1000</small>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy || brief.trim().length < 3}
+              onClick={() => interpretBrief(true)}
+            >
+              Ask AI coordinator
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy || brief.trim().length < 3}
+              onClick={() => interpretBrief(false)}
+            >
+              Use local recipe rules
+            </button>
+          </div>
+          {proposal && (
+            <div className="plan-preview">
+              <b>
+                {proposal.mode.replaceAll("_", " ")} · proposed{" "}
+                {proposal.recipe_id}
+              </b>
+              <p>{proposal.rationale}</p>
+              <small>Candidate proposal: {proposal.model_ids.join(", ")}</small>
+              {[
+                ...proposal.information_needed,
+                ...proposal.unsupported_requirements,
+              ].map((s, i) => (
+                <p key={i}>⚠ {s}</p>
+              ))}
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => {
+                  setSelected(proposal.recipe_id);
+                  setModelIds(proposal.model_ids);
+                  setSampleCount(1200);
+                  if (
+                    proposal.recipe_id === "flood-benchmark" &&
+                    stress === "sensor_dropout"
+                  )
+                    setStress("none");
+                }}
+              >
+                Apply recipe to draft
+              </button>
+              <small>
+                Review the draft below before launch. Unsupported requests are
+                not executed.
+              </small>
+            </div>
+          )}
         </label>
         <label className="field">
           Seed
@@ -791,7 +962,10 @@ function App() {
           />
         </label>
         <label className="field">
-          Sample count <span className="optional">FIXTURE</span>
+          Sample count{" "}
+          <span className="optional">
+            {selected === "flood-benchmark" ? "REAL PIXELS" : "FIXTURE"}
+          </span>
           <input
             type="number"
             value={sampleCount}
@@ -801,14 +975,118 @@ function App() {
             onChange={(e) => setSampleCount(Number(e.target.value))}
           />
         </label>
+        {selected === "flood-benchmark" && (
+          <div className="csv-config">
+            <b>Sen1Floods11 · public radar benchmark</b>
+            <p>
+              Downloads a bounded set of real radar / hand-label GeoTIFF pairs.
+              Events stay disjoint between training, development and final
+              evaluation. Trains five candidates concurrently, including a
+              neural network. Selects on development; checks and release use
+              measured evidence.
+            </p>
+            <div className="column-selects">
+              <label className="field">
+                Neural backend
+                <select
+                  value={neuralBackend}
+                  onChange={(e) =>
+                    setNeuralBackend(e.target.value as typeof neuralBackend)
+                  }
+                >
+                  <option value="sklearn">CPU neural MLP</option>
+                  <option value="torch">PyTorch gradient training</option>
+                </select>
+              </label>
+              <label className="field">
+                Compute device
+                <select
+                  value={device}
+                  disabled={neuralBackend !== "torch"}
+                  onChange={(e) => setDevice(e.target.value as typeof device)}
+                >
+                  <option value="auto">Auto-detect available device</option>
+                  <option value="cpu">CPU</option>
+                  <option value="mps">Apple GPU (MPS)</option>
+                  <option value="cuda">NVIDIA GPU (CUDA)</option>
+                </select>
+              </label>
+              <label className="field">
+                Neural epochs
+                <input
+                  type="number"
+                  min={10}
+                  max={200}
+                  value={neuralEpochs}
+                  onChange={(e) => setNeuralEpochs(Number(e.target.value))}
+                />
+              </label>
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <input
+                type="checkbox"
+                checked={useAI}
+                onChange={(e) => setUseAI(e.target.checked)}
+              />
+              Enable live small-model investigation team + larger coordinator
+              synthesis
+            </label>
+            <small>
+              Server OPENAI_API_KEY required for live AI. At most 4 calls per
+              run; credentials never enter this browser. The numerical pipeline
+              works without AI. A requested unavailable device fails that
+              candidate explicitly.
+            </small>
+          </div>
+        )}
         <label className="field">
-          Issue time
+          {selected === "flood-benchmark"
+            ? "Reference time (metadata only)"
+            : "Issue time"}
           <input
             type="datetime-local"
             value={issueTime}
             onChange={(e) => setIssueTime(e.target.value)}
           />
+          {selected === "flood-benchmark" && (
+            <small>
+              Retrospective benchmark; this does not filter source/label
+              availability. Acquisition dates are recorded in the source
+              manifest.
+            </small>
+          )}
         </label>
+        {selected === "flood-benchmark" && (
+          <fieldset className="csv-config">
+            <legend>
+              Candidate workbench · baseline + at least one challenger
+            </legend>
+            <div className="feature-checks">
+              {candidateChoices.map(([id, label]) => (
+                <label key={id}>
+                  <input
+                    type="checkbox"
+                    checked={modelIds.includes(id)}
+                    disabled={id === "frequency-baseline"}
+                    onChange={(e) =>
+                      setModelIds(
+                        e.target.checked
+                          ? [...modelIds, id]
+                          : modelIds.filter((m) => m !== id),
+                      )
+                    }
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <small>
+              Fits use a pool of at most three concurrent tasks. Winner
+              selection uses development data; final evaluation does not tune
+              the candidates.
+            </small>
+          </fieldset>
+        )}
         {selected === "custom-csv" && (
           <div className="csv-config">
             <div className="csv-upload">
@@ -882,6 +1160,7 @@ function App() {
                       ))}
                   </div>
                 </div>
+                <LabelReview datasetId={dataset.dataset_id} />
               </>
             )}
           </div>
@@ -894,7 +1173,9 @@ function App() {
             <span className="mode-explainer">
               {selected === "custom-csv"
                 ? "User-supplied dataset; labels and event independence are unverified."
-                : "Synthetic engineering data proves plumbing only; it does not establish operational readiness."}
+                : selected === "flood-benchmark"
+                  ? "Real public hand labels and georeferenced radar; benchmark and operational releases are evaluated separately."
+                  : "Synthetic engineering data proves plumbing only; it does not establish operational readiness."}
             </span>
           </div>
           <button
@@ -1068,12 +1349,22 @@ function App() {
               </button>
             ))}
           </div>
-          <EvidenceGrid
-            cells={result?.cells || []}
-            layer={layer}
-            selected={selectedCell}
-            onSelect={setSelectedCell}
-          />
+          {result?.dataset.source_kind === "public_benchmark" ? (
+            <GeographicEvidence
+              cells={result.cells}
+              layer={layer}
+              onSelect={setSelectedCell}
+              runId={activeRun.run_id}
+              artifacts={result.artifacts}
+            />
+          ) : (
+            <EvidenceGrid
+              cells={result?.cells || []}
+              layer={layer}
+              selected={selectedCell}
+              onSelect={setSelectedCell}
+            />
+          )}
           <div className="map-legend">
             <span>
               <i className="legend-dot cyan" />{" "}
@@ -1088,16 +1379,26 @@ function App() {
               {layer === "prediction" ? "Unknown / not scored" : "Unknown"}
             </span>
             <span className="schematic-note">
-              Schematic grid · not a basemap
+              {result?.dataset.source_kind === "public_benchmark"
+                ? "Real geographic samples + GeoTIFF outputs"
+                : "Schematic grid · not a basemap"}
             </span>
           </div>
           <div className="issued-control">
-            <span>ISSUE TIME</span>
+            <span>
+              {result?.dataset.source_kind === "public_benchmark"
+                ? "REFERENCE TIME"
+                : "ISSUE TIME"}
+            </span>
             <div className="time-track">
               <span />
               <b>{date(activeRun.spec.issue_time)}</b>
             </div>
-            <span className="mono">FIXTURE REPLAY</span>
+            <span className="mono">
+              {result?.dataset.source_kind === "public_benchmark"
+                ? "RETROSPECTIVE BENCHMARK"
+                : "FIXTURE REPLAY"}
+            </span>
           </div>
         </section>
         <aside className="panel inspector-panel">
@@ -1249,7 +1550,11 @@ function App() {
           <div className="model-grid">
             {result.models.map((m) => (
               <article className="panel model-card" key={m.id}>
-                <span className="eyebrow">CANDIDATE MODEL</span>
+                <span className="eyebrow">
+                  {m.id === result.release.model_id
+                    ? "SELECTED ON DEVELOPMENT"
+                    : "CANDIDATE MODEL"}
+                </span>
                 <h3>{m.name}</h3>
                 <div className="metric-pair">
                   <div>
@@ -1261,7 +1566,12 @@ function App() {
                     <small>Accuracy</small>
                   </div>
                 </div>
-                <p>{m.n_evaluation} evaluation examples</p>
+                <p>
+                  {m.development_brier != null
+                    ? `Development Brier ${metric(m.development_brier)} · `
+                    : ""}
+                  {m.n_evaluation} evaluation examples
+                </p>
                 <a
                   href={`${API}/runs/${encodeURIComponent(activeRun.run_id)}/artifacts/${encodeURIComponent(m.artifact)}`}
                   download
@@ -1271,6 +1581,43 @@ function App() {
               </article>
             ))}
           </div>
+          {result.device && (
+            <div className="panel" style={{ padding: 20, marginBottom: 18 }}>
+              <span className="eyebrow">ACTUAL NEURAL COMPUTE</span>
+              <p>
+                {result.device.backend} ·{" "}
+                {result.device.actual_device || "unavailable"} ·{" "}
+                {result.device.gradient_epochs ?? "unreported"} gradient epochs
+              </p>
+              <small>{result.device.detail}</small>
+            </div>
+          )}
+          {result.synthesis && (
+            <div className="panel" style={{ padding: 20, marginBottom: 18 }}>
+              <span className="eyebrow">
+                COORDINATOR SYNTHESIS · {result.synthesis.status}
+              </span>
+              <p>{result.synthesis.summary || result.synthesis.detail}</p>
+              {result.synthesis.cited_card_ids?.length ? (
+                <small>
+                  Advisory model text. Computed cards remain authoritative.
+                  Evidence: {result.synthesis.cited_card_ids.join(", ")}
+                </small>
+              ) : null}
+              {result.synthesis.unresolved?.map((s, i) => (
+                <p key={i}>⚠ {s}</p>
+              ))}
+              <p>{result.synthesis.recommended_next_action}</p>
+            </div>
+          )}
+          {!!result.repairs?.length && (
+            <div className="panel" style={{ padding: 20, marginBottom: 18 }}>
+              <span className="eyebrow">INVESTIGATION & RECOVERY HISTORY</span>
+              {result.repairs.map((r, i) => (
+                <p key={i}>{recoveryDescription(r)}</p>
+              ))}
+            </div>
+          )}
           <div className="test-grid">
             {result.test_cards.map((t) => (
               <article className="panel test-card" key={t.id}>
@@ -1293,6 +1640,34 @@ function App() {
               <span className="eyebrow">RELEASE GATES</span>
               <h3>{result.release.decision.replaceAll("_", " ")}</h3>
               <p>{result.release.reason}</p>
+              <small>Scope: {result.release.scope.replaceAll("_", " ")}</small>
+              {result.release.operational_decision && (
+                <p>
+                  <b>
+                    Operational release:{" "}
+                    {result.release.operational_decision.replaceAll("_", " ")}
+                  </b>
+                  <br />
+                  {result.release.operational_reason}
+                </p>
+              )}
+              {result.release.evaluation_confusion && (
+                <p>
+                  Water recall:{" "}
+                  {metric(result.release.evaluation_confusion.water_recall)} ·
+                  Non-water recall:{" "}
+                  {metric(result.release.evaluation_confusion.nonwater_recall)}
+                  <br />
+                  <small>
+                    Evaluation counts:{" "}
+                    {result.release.evaluation_confusion.true_positive} true
+                    water, {result.release.evaluation_confusion.false_negative}{" "}
+                    missed water,{" "}
+                    {result.release.evaluation_confusion.false_positive} false
+                    water.
+                  </small>
+                </p>
+              )}
             </div>
             <div className="gate-list">
               {result.release.gates.map((g) => (
@@ -1348,6 +1723,7 @@ function App() {
     project?.requests.filter((r) => r.status === "pending" && r.required) || [];
   return (
     <div className="app-shell">
+      <SpaceBackdrop />
       <header className="topbar">
         <a
           className="brand"
@@ -1524,7 +1900,9 @@ function App() {
               <span className="project-workflow-note">
                 Recorded stage progress.
                 <br />
-                Branch structure · sequential runtime.
+                {activeRun?.spec.recipe_id === "flood-benchmark"
+                  ? "Parallel candidates and diagnostic leads · recorded task overlap."
+                  : "Branch structure · sequential fixture runtime."}
               </span>
             </div>
             <ModuleDeck

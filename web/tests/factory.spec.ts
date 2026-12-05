@@ -59,10 +59,10 @@ test("factory modules and project journey preserve outputs, navigation and refre
   await page.getByRole("button", { name: /^Testing,/ }).click();
   await expect(page.getByLabel("Testing branch graph")).toBeVisible();
   await expect(
-    page.getByText("Recorded test bundle", { exact: true }),
+    page.getByText("Join / recorded outputs", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: /Spatial check/ }).click();
-  await expect(page.locator(".fm-node-selection")).toBeVisible();
+  await expect(page.locator(".fm-orbit-selection")).toBeVisible();
   await page.getByRole("button", { name: "Prediction", exact: true }).click();
   await page
     .getByRole("button", { name: /Select cell/ })
@@ -194,7 +194,7 @@ test("actual failure, linked retry and corrected run stay in one project", async
     timeout: 20000,
   });
   await page.getByRole("button", { name: /^Training,/ }).click();
-  await expect(page.locator(".fm-branch-root.failed")).toBeVisible();
+  await expect(page.locator(".fm-planet-node.failed")).toBeVisible();
   const retryResponse = page.waitForResponse(
     (r) =>
       r.url().endsWith("/runs/" + run.run_id + "/retry") &&
@@ -251,7 +251,7 @@ test("required decision really pauses training and resumes after recorded answer
     page.getByText("Waiting for your direction", { exact: true }),
   ).toBeVisible({ timeout: 20000 });
   await page.getByRole("button", { name: /^Training,/ }).click();
-  await expect(page.locator(".fm-branch-root.waiting")).toBeVisible();
+  await expect(page.locator(".fm-planet-node.waiting_for_input")).toBeVisible();
   await page.screenshot({
     path: path.join(root, "test-results/project-waiting.png"),
     fullPage: true,

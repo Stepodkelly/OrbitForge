@@ -16,6 +16,14 @@ from .worker import Worker
 
 RECIPES = [
     {
+        "id": "flood-benchmark",
+        "name": "Public flood benchmark",
+        "description": "Sen1Floods11 hand-labelled Sentinel-1 radar chips; event-disjoint benchmark evaluation.",
+        "target": "water",
+        "mode": "public_benchmark",
+        "feature_names": ["vv_db", "vh_db", "vv_minus_vh_db"],
+    },
+    {
         "id": "surface-water",
         "name": "Surface water replay",
         "description": "Synthetic observation fixture for flood-support model evaluation.",
@@ -51,7 +59,9 @@ class MissionSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=2, max_length=80)
     brief: str = Field(max_length=1000)
-    recipe_id: Literal["surface-water", "canopy-stress", "custom-csv"]
+    recipe_id: Literal[
+        "surface-water", "canopy-stress", "custom-csv", "flood-benchmark"
+    ]
     seed: int = Field(ge=0, le=1_000_000)
     sample_count: int = Field(ge=120, le=2000)
     issue_time: str
@@ -59,6 +69,33 @@ class MissionSpec(BaseModel):
     dataset_id: str | None = None
     target_column: str | None = None
     feature_columns: list[str] | None = None
+    model_ids: (
+        list[
+            Literal[
+                "frequency-baseline",
+                "logistic-challenger",
+                "random-forest",
+                "gradient-boosting",
+                "neural-mlp",
+            ]
+        ]
+        | None
+    ) = None
+    neural_epochs: int = Field(default=80, ge=10, le=200)
+    neural_backend: Literal["sklearn", "torch"] = "sklearn"
+    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
+    use_ai: bool = False
+
+    @field_validator("model_ids")
+    @classmethod
+    def valid_models(cls, value):
+        if value is not None and (
+            not 2 <= len(value) <= 5
+            or len(set(value)) != len(value)
+            or "frequency-baseline" not in value
+        ):
+            raise ValueError("Select baseline and 1–4 distinct candidates")
+        return value
 
     @field_validator("name")
     @classmethod
@@ -83,6 +120,20 @@ class MissionSpec(BaseModel):
 
     @model_validator(mode="after")
     def custom_fields(self):
+        if self.recipe_id == "flood-benchmark" and self.stress == "sensor_dropout":
+            raise ValueError(
+                "Sensor-dropout stress is fixture-only; benchmark diagnostics measure optional-feature dropout directly"
+            )
+        if self.recipe_id != "flood-benchmark" and (
+            self.model_ids
+            or self.use_ai
+            or self.neural_backend != "sklearn"
+            or self.device != "auto"
+            or self.neural_epochs != 80
+        ):
+            raise ValueError(
+                "Advanced candidate, neural-device and live investigation settings require flood-benchmark"
+            )
         if self.recipe_id == "custom-csv":
             if not self.dataset_id or not self.target_column:
                 raise ValueError("custom-csv requires dataset_id and target_column")
@@ -103,6 +154,23 @@ class DatasetUpload(BaseModel):
 
 class PlanRequest(BaseModel):
     plan_id: str
+
+
+class BriefRequest(BaseModel):
+    brief: str = Field(min_length=3, max_length=1000)
+    live: bool = True
+    dataset_available: bool = False
+
+
+class LabelReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(min_length=3, max_length=500)
+    license: str = Field(min_length=2, max_length=120)
+    reviewer: str = Field(min_length=2, max_length=120)
+    method: str = Field(min_length=10, max_length=1000)
+    attestation: Literal[
+        "I reviewed label provenance; this is not independent operational validation"
+    ]
 
 
 class RunRequest(BaseModel):
@@ -236,13 +304,80 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         return {
             "status": "ok",
             "worker": "running" if worker.alive else "stopped",
-            "mode": "synthetic_fixture",
+            "mode": "multi_recipe_factory",
             "version": __version__,
         }
 
     @app.get("/api/v1/recipes")
     def recipes():
         return {"recipes": RECIPES}
+
+    @app.get("/api/v1/compute")
+    def compute():
+        import importlib.util
+
+        result = {
+            "sklearn_cpu": True,
+            "torch_installed": importlib.util.find_spec("torch") is not None,
+            "cuda": False,
+            "mps": False,
+        }
+        if result["torch_installed"]:
+            import torch
+
+            result.update(
+                cuda=torch.cuda.is_available(),
+                mps=bool(
+                    hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+                ),
+            )
+        return result
+
+    @app.post("/api/v1/interpret")
+    def interpret(body: BriefRequest):
+        from .agents import plan_from_brief, ProviderUnavailable
+
+        try:
+            return plan_from_brief(body.brief, body.dataset_available, body.live)
+        except ProviderUnavailable as exc:
+            raise api_error("provider_unavailable", str(exc), status=503)
+
+    @app.post("/api/v1/projects/{project_id}/interpret")
+    def interpret_project(project_id: str, body: BriefRequest):
+        p = store.project(project_id)
+        if not p:
+            raise api_error("project_not_found", "Project does not exist", status=404)
+        proposal = interpret(body)
+        needs = proposal["information_needed"] + proposal["unsupported_requirements"]
+        if needs and not any(
+            r["status"] == "pending"
+            and r["title"] == "Review coordinator information needs"
+            for r in p["requests"]
+        ):
+            store.add_request(
+                project_id,
+                {
+                    "id": uuid.uuid4().hex,
+                    "title": "Review coordinator information needs",
+                    "description": "; ".join(needs)[:1000],
+                    "kind": "review",
+                    "required": True,
+                    "stage_id": "spec",
+                    "options": [
+                        {
+                            "id": "clarified",
+                            "label": "I have clarified the mission",
+                            "description": "Record the clarification in the note and update the draft configuration.",
+                        },
+                        {
+                            "id": "bounded-scope",
+                            "label": "Use supported scope only",
+                            "description": "Proceed with the registered recipe, excluding unsupported requirements.",
+                        },
+                    ],
+                },
+            )
+        return proposal
 
     @app.get("/api/v1/examples/classifier.csv")
     def example_csv():
@@ -311,12 +446,14 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
                 {"id": i, "name": n, "dependencies": [STAGES[k - 1][0]] if k else []}
                 for k, (i, n) in enumerate(STAGES)
             ],
-            "mode": "user_dataset"
+            "mode": "public_benchmark"
+            if spec.recipe_id == "flood-benchmark"
+            else "user_dataset"
             if spec.recipe_id == "custom-csv"
             else "synthetic_fixture",
             "limitations": [
-                "Synthetic or user-supplied evidence is not operationally validated.",
-                "No live provider or external network calls are made.",
+                "Benchmark, fixture and uploaded evidence have distinct release scopes; operational validation is separate.",
+                "Public benchmark downloads real source rasters. Live AI calls run only when explicitly enabled and configured.",
             ],
         }
 
@@ -568,6 +705,11 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
             "stage_id": "spec",
             "options": [
                 {
+                    "id": "flood-benchmark",
+                    "label": "Public flood benchmark",
+                    "description": "Real hand-labelled radar evidence with event-disjoint evaluation.",
+                },
+                {
                     "id": "surface-water",
                     "label": "Surface water",
                     "description": "Replay the surface water fixture.",
@@ -598,42 +740,38 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
         p = store.project(project_id)
         if not p:
             raise api_error("project_not_found", "Project does not exist", status=404)
+        plan = plans(spec)
         direction = next(
-            (r for r in p["requests"] if r["kind"] == "direction" and r["answer"]), None
-        )
-        if (
-            direction
-            and direction["answer"]["option_id"]
-            in {"surface-water", "canopy-stress", "custom-csv"}
-            and direction["answer"]["option_id"] != spec.recipe_id
-        ):
-            fixture_fallback = any(
-                r["kind"] == "dataset"
-                and r["answer"]
-                and r["answer"]["option_id"] == "use-fixture"
-                for r in p["requests"]
-            )
-            if not fixture_fallback and not p["runs"]:
-                raise api_error(
-                    "direction_mismatch",
-                    "Mission recipe does not match the selected project direction",
-                )
-        fixture_choice = next(
             (
                 r
-                for r in p["requests"]
-                if r["kind"] == "dataset"
-                and r["answer"]
-                and r["answer"]["option_id"] == "use-fixture"
+                for r in reversed(p["requests"])
+                if r["kind"] == "direction" and r["answer"]
             ),
             None,
         )
-        if fixture_choice and spec.recipe_id != "surface-water" and not p["runs"]:
-            raise api_error(
-                "dataset_choice_mismatch",
-                "Use-fixture selects the surface water fixture",
+        if direction and direction["answer"]["option_id"] != spec.recipe_id:
+            # Reviewing a new configuration is an explicit direction revision.
+            # Record a new decision rather than mutating the old answer or
+            # making the recipe selector unusable before the first run.
+            store.add_request(
+                project_id,
+                {
+                    "id": uuid.uuid4().hex,
+                    "title": "Revised mission direction",
+                    "description": f"Mission configuration changed from {direction['answer']['option_id']} to {spec.recipe_id}.",
+                    "kind": "direction",
+                    "required": True,
+                    "stage_id": "spec",
+                    "options": [
+                        {
+                            "id": r["id"],
+                            "label": r["name"],
+                            "description": r["description"],
+                        }
+                        for r in RECIPES
+                    ],
+                },
             )
-        plan = plans(spec)
         project = store.configure_project(
             project_id, spec.model_dump(), plan["plan_id"]
         )
@@ -708,7 +846,22 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
             "row_count": row["row_count"],
             "columns": json.loads(row["columns_json"]),
             "sha256": row["sha256"],
+            "label_review": store.label_review(dataset_id),
         }
+
+    @app.post("/api/v1/datasets/{dataset_id}/review")
+    def review_labels(dataset_id: str, body: LabelReview):
+        row = store.dataset(dataset_id)
+        if not row:
+            raise api_error("dataset_not_found", "Dataset does not exist", status=404)
+        review = {
+            **body.model_dump(),
+            "dataset_sha256": row["sha256"],
+            "status": "reviewer_attested",
+            "independently_validated": False,
+        }
+        store.save_label_review(dataset_id, review)
+        return dataset_metadata(dataset_id)
 
     @app.get("/api/v1/integrations")
     def integrations():
@@ -723,10 +876,13 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
                 "openai",
                 "OpenAI",
                 "OPENAI_API_KEY",
-                "Optional model provider credential; OrbitForge makes no provider calls.",
+                "Server-side planning, parallel investigation proposals and coordinator synthesis. Enable per run; bounded calls.",
             ),
         ]
         return {
+            "ai": __import__(
+                "orbitforge.agents", fromlist=["configuration"]
+            ).configuration(),
             "integrations": [
                 {
                     "id": i,
@@ -737,7 +893,7 @@ def create_app(data_dir: Path | None = None, web_dist: Path | None = None):
                     "description": d,
                 }
                 for i, n, env, d in definitions
-            ]
+            ],
         }
 
     dist = (

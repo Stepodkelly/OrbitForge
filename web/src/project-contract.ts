@@ -1,7 +1,8 @@
 export type MissionSpec = {
   name: string;
   brief: string;
-  recipe_id: "surface-water" | "canopy-stress" | "custom-csv";
+  recipe_id:
+    "surface-water" | "canopy-stress" | "custom-csv" | "flood-benchmark";
   seed: number;
   sample_count: number;
   issue_time: string;
@@ -9,6 +10,11 @@ export type MissionSpec = {
   dataset_id?: string | null;
   target_column?: string | null;
   feature_columns?: string[] | null;
+  model_ids?: string[] | null;
+  neural_epochs?: number;
+  neural_backend?: "sklearn" | "torch";
+  device?: "auto" | "cpu" | "mps" | "cuda";
+  use_ai?: boolean;
 };
 export type StageRecord = {
   id: string;
