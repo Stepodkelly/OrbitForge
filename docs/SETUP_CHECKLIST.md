@@ -16,7 +16,7 @@ Install `uv` and Node.js 22 or newer. Dependencies are locked. Public Sen1Floods
 
 ## Configure the optional live agent team
 
-The user chose a new credential through the server's `OPENAI_API_KEY` environment variable. Set it securely in the terminal/service that launches `uv run python serve.py`; never put its value in chat, source control, browser fields or command examples. A shell export made after an existing server starts does not update that server. Restart the server from the configured environment when no run is active.
+For local development, `uv run python serve.py` loads `.env.local` from the repository root. Set server credentials there with file permissions `0600`, or set them in the environment of the process that launches the server. Existing process environment variables take precedence. The file is ignored by Git. Restart the server after adding credentials when no run is active. Use service secrets for hosted deployments.
 
 Optional model ID variables: `ORBITFORGE_SMALL_MODEL` (default `gpt-4.1-mini`) and `ORBITFORGE_SYNTHESIS_MODEL` (default `gpt-4.1`). Use models the API project can access. Integration presence means configured, not a verified API response. HTTP 401/403/429, unavailable models, schema refusals/incomplete responses and timeouts appear explicitly; no fake live trace is generated. Provider errors omit response bodies and credentials.
 

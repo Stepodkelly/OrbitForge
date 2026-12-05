@@ -2,8 +2,11 @@
 
 import sys
 from pathlib import Path
+from dotenv import load_dotenv
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+root = Path(__file__).resolve().parent
+load_dotenv(root / ".env.local", override=False, interpolate=False)
+sys.path.insert(0, str(root / "src"))
 
 from orbitforge.__main__ import main
 
