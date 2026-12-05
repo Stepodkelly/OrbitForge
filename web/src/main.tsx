@@ -1,6 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import { FactoryHome } from "./FactoryHome";
+import { ModuleDeck, ModuleDetail } from "./FactoryModules";
+import CoordinatorPanel from "./CoordinatorPanel";
+import {
+  projectWorkflow,
+  type Project,
+  type MissionSpec,
+} from "./project-contract";
 
 type Recipe = {
   id: string;
@@ -13,24 +21,14 @@ type Recipe = {
 type Stage = {
   id: string;
   name: string;
-  dependencies: string[];
+  dependencies?: string[];
   status?: string;
   detail?: string;
   started_at?: string | null;
   finished_at?: string | null;
 };
-type Spec = {
-  name: string;
-  brief: string;
-  recipe_id: "surface-water" | "canopy-stress" | "custom-csv";
-  seed: number;
-  sample_count: number;
-  issue_time: string;
-  stress: "none" | "sensor_dropout" | "degraded_candidate";
-  dataset_id?: string;
-  target_column?: string;
-  feature_columns?: string[];
-};
+type Spec = MissionSpec;
+
 type Plan = {
   plan_id: string;
   spec: Spec;
@@ -40,6 +38,7 @@ type Plan = {
 };
 type Run = {
   run_id: string;
+  project_id?: string;
   plan_id: string;
   spec: Spec;
   mode: string;
@@ -142,10 +141,13 @@ const initialTime = () => {
     .toISOString()
     .slice(0, 16);
 };
-const runUrl = (id?: string) => {
-  const u = new URL(window.location.href);
-  id ? u.searchParams.set("run", id) : u.searchParams.delete("run");
-  window.history.replaceState({}, "", u.pathname + u.search);
+const runUrl = (id?: string, projectId?: string) => {
+  const path = projectId ? "/projects/" + encodeURIComponent(projectId) : "/";
+  window.history.replaceState(
+    {},
+    "",
+    path + (id ? "?run=" + encodeURIComponent(id) : ""),
+  );
 };
 const shortId = (id: string) =>
   id.length > 18 ? `${id.slice(0, 8)}…${id.slice(-5)}` : id;
@@ -169,22 +171,6 @@ function OrbitMark() {
     </span>
   );
 }
-function OrbitalArt() {
-  return (
-    <div className="orbital-art" aria-hidden="true">
-      <div className="orbit o1" />
-      <div className="orbit o2" />
-      <div className="orbit o3" />
-      <div className="earth">
-        <span />
-      </div>
-      <div className="satellite">✦</div>
-      <div className="art-label label-one">37° 46′ N</div>
-      <div className="art-label label-two">EVIDENCE / 01</div>
-    </div>
-  );
-}
-
 function App() {
   const [health, setHealth] = useState<"checking" | "online" | "offline">(
     "checking",
@@ -225,44 +211,115 @@ function App() {
     "overview",
   );
 
+  const [project, setProject] = useState<Project | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [previewId, setPreviewId] = useState("");
+  const [previewResult, setPreviewResult] = useState<Result | null>(null);
+  const [previewEvents, setPreviewEvents] = useState<Event[]>([]);
+  const [selectedModule, setSelectedModule] = useState("planning");
+  const [editing, setEditing] = useState(false);
   const recipe = recipes.find((r) => r.id === selected);
   useEffect(() => {
     Promise.all([
       request<{ status: string; worker: string }>("/health"),
       request<{ recipes: Recipe[] }>("/recipes"),
       request<{ runs: Run[] }>("/runs"),
+      request<{ projects: Project[] }>("/projects"),
     ])
-      .then(([h, rr, rs]) => {
+      .then(([h, rr, rs, ps]) => {
         setHealth(
           h.status === "ok" && h.worker === "running" ? "online" : "offline",
         );
         setRecipes(rr.recipes);
         setRuns(rs.runs);
-        const runId = new URLSearchParams(window.location.search).get("run");
-        if (runId)
-          request<Run>(`/runs/${encodeURIComponent(runId)}`)
-            .then(setActiveRun)
-            .catch((e) => setError(e.message));
+        setProjects(ps.projects);
+        setPreviewId(ps.projects[0]?.project_id || "");
+        void readLocation();
       })
       .catch((e) => {
         setHealth("offline");
-        setError(`Could not connect to Mission Control API. ${e.message}`);
+        setError(e.message);
       });
+    const pop = () => {
+      void readLocation();
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
   }, []);
   useEffect(() => {
-    if (selected === "custom-csv") setName("Custom evidence · model review");
-    else
-      setName(
-        selected === "canopy-stress"
-          ? "Canopy stress · pilot replay"
-          : "Surface water · pilot replay",
-      );
-  }, [selected]);
+    if (!project) return;
+    let alive = true;
+    const refresh = () =>
+      request<Project>("/projects/" + project.project_id)
+        .then((p) => {
+          if (alive) setProject(p);
+        })
+        .catch((e) => {
+          if (alive) setError(e.message);
+        });
+    const timer = window.setInterval(refresh, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [project?.project_id]);
+  useEffect(() => {
+    if (project) return;
+    let alive = true;
+    const update = () =>
+      request<{ projects: Project[] }>("/projects")
+        .then((data) => {
+          if (alive) {
+            setProjects(data.projects);
+            setPreviewId((id) => id || data.projects[0]?.project_id || "");
+          }
+        })
+        .catch((e) => {
+          if (alive) setError(e.message);
+        });
+    const timer = window.setInterval(update, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [project?.project_id]);
+  const preview = projects.find((p) => p.project_id === previewId) || null;
+  const previewRun =
+    preview?.runs.find((r) => r.run_id === preview.latest_run_id) ||
+    preview?.runs[0];
+  useEffect(() => {
+    setPreviewResult(null);
+    setPreviewEvents([]);
+    if (!previewRun) return;
+    let alive = true;
+    Promise.all([
+      previewRun.result_available
+        ? request<Result>("/runs/" + previewRun.run_id + "/results")
+        : Promise.resolve(null),
+      request<{ events: Event[] }>("/runs/" + previewRun.run_id + "/events"),
+    ])
+      .then(([result, ev]) => {
+        if (alive) {
+          setPreviewResult(result);
+          setPreviewEvents(ev.events);
+        }
+      })
+      .catch((e) => {
+        if (alive) setError(e.message);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [
+    previewRun?.run_id,
+    previewRun?.result_available,
+    previewRun?.last_event_seq,
+  ]);
   useEffect(() => {
     if (!activeRun) return;
     let alive = true;
     let timer: number | undefined;
-    runUrl(activeRun.run_id);
+    runUrl(activeRun.run_id, activeRun.project_id || project?.project_id);
     const refresh = async () => {
       try {
         const [snapshot, ev] = await Promise.all([
@@ -293,7 +350,12 @@ function App() {
         if (["succeeded", "failed"].includes(snapshot.status)) {
           if (timer) window.clearInterval(timer);
           request<{ runs: Run[] }>("/runs")
-            .then((x) => alive && setRuns(x.runs))
+            .then((x) => {
+              if (alive) {
+                setRuns(x.runs);
+                void refreshProjects();
+              }
+            })
             .catch(() => {});
         }
       } catch (e) {
@@ -386,7 +448,7 @@ function App() {
         headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({ plan_id: p.plan_id }),
       });
-      setActiveRun(run);
+      openRun(run);
       setResult(null);
       setEvents([]);
       setSelectedCell(null);
@@ -427,6 +489,13 @@ function App() {
     setError("");
     setPlan(null);
     try {
+      if (project) {
+        const p = await request<Project>(
+          "/projects/" + project.project_id + "/configure",
+          { method: "POST", body: JSON.stringify(spec) },
+        );
+        setProject(p);
+      }
       const p = await request<Plan>("/plans", {
         method: "POST",
         body: JSON.stringify(spec),
@@ -446,9 +515,13 @@ function App() {
       const run = await request<Run>("/runs", {
         method: "POST",
         headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({ plan_id: plan.plan_id }),
+        body: JSON.stringify(
+          project
+            ? { project_id: project.project_id }
+            : { plan_id: plan.plan_id },
+        ),
       });
-      setActiveRun(run);
+      openRun(run);
       setResult(null);
       setEvents([]);
       setSelectedStage("spec");
@@ -468,7 +541,7 @@ function App() {
         `/runs/${encodeURIComponent(activeRun.run_id)}/retry`,
         { method: "POST" },
       );
-      setActiveRun(run);
+      openRun(run);
       setResult(null);
       setEvents([]);
     } catch (e) {
@@ -479,6 +552,11 @@ function App() {
   }
   function openRun(run: Run) {
     setActiveRun(run);
+    setEditing(false);
+    if (run.project_id && run.project_id !== project?.project_id)
+      request<Project>("/projects/" + run.project_id)
+        .then((p) => adoptProject(p, true))
+        .catch((e) => setError(e.message));
     setResult(null);
     setEvents([]);
     setView("overview");
@@ -494,17 +572,789 @@ function App() {
       activeRun.stages.find((x) => x.id === s.id)?.status) ||
     "queued";
 
+  async function refreshProjects() {
+    const data = await request<{ projects: Project[] }>("/projects");
+    setProjects(data.projects);
+  }
+  function hydrate(p: Project) {
+    const s = p.spec as Partial<Spec> | null;
+    setName(s?.name || p.name);
+    setBrief(s?.brief || p.brief);
+    setSelected(s?.recipe_id || "surface-water");
+    setSeed(s?.seed ?? 42);
+    setSampleCount(s?.sample_count ?? 480);
+    setStress(s?.stress || "none");
+    const t = new Date(s?.issue_time || "2026-01-20T00:00:00Z");
+    setIssueTime(
+      new Date(t.getTime() - t.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16),
+    );
+    setTarget(s?.target_column || "");
+    setFeatures(s?.feature_columns || []);
+    setDataset(null);
+    if (s?.dataset_id)
+      request<{
+        dataset_id: string;
+        name: string;
+        row_count: number;
+        columns: string[];
+      }>("/datasets/" + s.dataset_id)
+        .then(setDataset)
+        .catch((e) => setError(e.message));
+  }
+  function adoptProject(p: Project, hydrateForm = true) {
+    setProject(p);
+    if (hydrateForm) hydrate(p);
+  }
+  async function openProject(p: Project, runId?: string, push = true) {
+    if (push)
+      window.history.pushState(
+        {},
+        "",
+        "/projects/" + p.project_id + (runId ? "?run=" + runId : ""),
+      );
+    adoptProject(p);
+    const r =
+      p.runs.find((r) => r.run_id === runId) ||
+      p.runs.find((r) => r.run_id === p.latest_run_id) ||
+      p.runs[0];
+    setActiveRun(r || null);
+    setResult(null);
+    setEvents([]);
+    setSelectedCell(null);
+    setSelectedModule("planning");
+    setEditing(!r && !!p.spec);
+    window.scrollTo(0, 0);
+  }
+  async function readLocation() {
+    const url = new URL(window.location.href);
+    const id = url.pathname.match(/^\/projects\/([^/]+)/)?.[1];
+    const runId = url.searchParams.get("run");
+    try {
+      if (id) {
+        await openProject(
+          await request<Project>("/projects/" + encodeURIComponent(id)),
+          runId || undefined,
+          false,
+        );
+      } else if (runId) {
+        const r = await request<Run>("/runs/" + encodeURIComponent(runId));
+        if (r.project_id)
+          await openProject(
+            await request<Project>("/projects/" + r.project_id),
+            r.run_id,
+            false,
+          );
+        else openRun(r);
+      } else {
+        setProject(null);
+        setActiveRun(null);
+        setResult(null);
+        void refreshProjects();
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  function goFactory() {
+    window.history.pushState({}, "", "/");
+    setProject(null);
+    setActiveRun(null);
+    setResult(null);
+    setEvents([]);
+    setEditing(false);
+    void refreshProjects();
+    window.scrollTo(0, 0);
+  }
+  async function createProject(projectName: string, projectBrief: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const p = await request<Project>("/projects", {
+        method: "POST",
+        body: JSON.stringify({ name: projectName, brief: projectBrief }),
+      });
+      await refreshProjects();
+      await openProject(p);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const onProjectUpdated = (p: Project) => {
+    adoptProject(p);
+    if (!activeRun && p.spec) setEditing(true);
+    void refreshProjects();
+  };
+  const configure = () => {
+    setEditing(true);
+    window.setTimeout(
+      () =>
+        document
+          .getElementById("mission-brief")
+          ?.scrollIntoView({ behavior: "smooth" }),
+      30,
+    );
+  };
+  const selectModule = (id: string) => {
+    setSelectedModule(id);
+    setSelectedStage(
+      (
+        {
+          planning: "spec",
+          evidence: "ingest",
+          datasets: "dataset",
+          training: "train",
+          testing: "verify",
+          release: "release",
+        } as Record<string, string>
+      )[id] || "spec",
+    );
+  };
+
+  const composer = (
+    <section className="command-section" id="mission-brief">
+      <div className="command-title">
+        <span className="command-icon">⌘</span>
+        <div>
+          <span className="eyebrow">MISSION BRIEF</span>
+          <h2>Define a mission</h2>
+          <p>
+            Review the request and its normalized specification before starting
+            a run.
+          </p>
+        </div>
+      </div>
+      <div className="form-grid">
+        <label className="field wide">
+          Mission name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={80}
+            minLength={2}
+          />
+        </label>
+        <label className="field">
+          Recipe
+          <select
+            aria-label="Recipe"
+            value={selected}
+            onChange={(e) => setSelected(e.target.value as typeof selected)}
+          >
+            {recipes.length ? (
+              recipes.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))
+            ) : (
+              <>
+                <option value="surface-water">Surface water</option>
+                <option value="canopy-stress">Canopy stress</option>
+                <option value="custom-csv">Custom CSV</option>
+              </>
+            )}
+          </select>
+        </label>
+        <label className="field">
+          Stress condition
+          <select
+            value={stress}
+            onChange={(e) => setStress(e.target.value as Spec["stress"])}
+          >
+            <option value="none">None</option>
+            <option value="sensor_dropout">Sensor dropout</option>
+            <option value="degraded_candidate">Degraded candidate</option>
+          </select>
+        </label>
+        <label className="field wide">
+          Mission brief
+          <textarea
+            value={brief}
+            onChange={(e) => setBrief(e.target.value)}
+            maxLength={1000}
+            rows={2}
+          />
+          <small>{brief.length} / 1000</small>
+        </label>
+        <label className="field">
+          Seed
+          <input
+            type="number"
+            value={seed}
+            min={0}
+            max={1000000}
+            onChange={(e) => setSeed(Number(e.target.value))}
+          />
+        </label>
+        <label className="field">
+          Sample count <span className="optional">FIXTURE</span>
+          <input
+            type="number"
+            value={sampleCount}
+            min={120}
+            max={2000}
+            disabled={selected === "custom-csv"}
+            onChange={(e) => setSampleCount(Number(e.target.value))}
+          />
+        </label>
+        <label className="field">
+          Issue time
+          <input
+            type="datetime-local"
+            value={issueTime}
+            onChange={(e) => setIssueTime(e.target.value)}
+          />
+        </label>
+        {selected === "custom-csv" && (
+          <div className="csv-config">
+            <div className="csv-upload">
+              <div>
+                <b>Evidence CSV</b>
+                <small>Numeric features · max 2 MB and 5,000 rows</small>
+                <a
+                  className="text-action"
+                  href="/api/v1/examples/classifier.csv"
+                  download
+                >
+                  Download sample CSV (target: outcome) ↗
+                </a>
+              </div>
+              <label className="button secondary">
+                {dataset ? `Replace ${dataset.name}` : "Choose CSV"}
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(e) => upload(e.target.files?.[0])}
+                />
+              </label>
+            </div>
+            {dataset && (
+              <>
+                <div className="dataset-ready">
+                  <span className="tiny-check">✓</span> {dataset.row_count} rows
+                  received · {dataset.columns.length} columns · dataset{" "}
+                  {shortId(dataset.dataset_id)}
+                </div>
+                <div className="column-selects">
+                  <label className="field">
+                    Binary target
+                    <select
+                      aria-label="Binary target"
+                      value={target}
+                      onChange={(e) => {
+                        setTarget(e.target.value);
+                        setFeatures(
+                          features.filter((x) => x !== e.target.value),
+                        );
+                      }}
+                    >
+                      <option value="">Select target</option>
+                      {dataset.columns.map((c) => (
+                        <option key={c}>{c}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="feature-checks">
+                    <span className="field-label">
+                      FEATURE COLUMNS · MAX 12 · FIRST SELECTED IS REQUIRED
+                    </span>
+                    {dataset.columns
+                      .filter((c) => c !== target)
+                      .map((c) => (
+                        <label key={c}>
+                          <input
+                            type="checkbox"
+                            checked={features.includes(c)}
+                            onChange={(e) =>
+                              setFeatures(
+                                e.target.checked
+                                  ? [...features, c]
+                                  : features.filter((x) => x !== c),
+                              )
+                            }
+                          />
+                          {c}
+                        </label>
+                      ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        <div className="form-actions">
+          <div>
+            <span className="mode-pill">
+              {recipe?.mode?.replaceAll("_", " ") || "SYNTHETIC FIXTURE"}
+            </span>
+            <span className="mode-explainer">
+              {selected === "custom-csv"
+                ? "User-supplied dataset; labels and event independence are unverified."
+                : "Synthetic engineering data proves plumbing only; it does not establish operational readiness."}
+            </span>
+          </div>
+          <button
+            className="button primary"
+            disabled={!canPlan}
+            onClick={createPlan}
+          >
+            {busy ? "Working…" : "Review mission plan"} <b>→</b>
+          </button>
+        </div>
+        {error && (
+          <div className="inline-error" role="alert">
+            <b>Action could not complete</b>
+            <span>{error}</span>
+            <button onClick={() => setError("")} aria-label="Dismiss error">
+              ×
+            </button>
+          </div>
+        )}
+        {plan && (
+          <div className="plan-preview">
+            <div className="plan-head">
+              <div>
+                <span className="eyebrow">PLAN PREVIEW · NO RUN STARTED</span>
+                <h3>{plan.spec.name}</h3>
+                <p>{plan.spec.brief}</p>
+              </div>
+              <span className="plan-badge">
+                {plan.mode.replaceAll("_", " ")}
+              </span>
+            </div>
+            <div className="plan-facts">
+              <span>
+                <small>RECIPE</small>
+                {plan.spec.recipe_id}
+              </span>
+              <span>
+                <small>ISSUE TIME</small>
+                {date(plan.spec.issue_time)}
+              </span>
+              <span>
+                <small>SAMPLE / SEED</small>
+                {plan.spec.sample_count} / {plan.spec.seed}
+              </span>
+              <span>
+                <small>STRESS</small>
+                {plan.spec.stress.replaceAll("_", " ")}
+              </span>
+            </div>
+            <div className="plan-stages">
+              {plan.stages.map((s, i) => (
+                <span key={s.id}>
+                  {i > 0 && <i>→</i>}
+                  {s.name}
+                </span>
+              ))}
+            </div>
+            {plan.limitations.map((x) => (
+              <p className="limitation" key={x}>
+                ⓘ {x}
+              </p>
+            ))}
+            <button
+              className="button primary launch-button"
+              disabled={busy}
+              onClick={launch}
+            >
+              {busy ? "Launching…" : "Launch persisted run"} <b>↗</b>
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+  const runReport = activeRun ? (
+    <main className="workspace" id="run-report">
+      <div className="workspace-head">
+        <div>
+          <div className="eyebrow">
+            <span className="eyebrow-dot" /> MISSION RUN /{" "}
+            {activeRun.mode.replaceAll("_", " ").toUpperCase()}
+          </div>
+          <h2>Run · {activeRun.spec.name}</h2>
+          <p>{activeRun.spec.brief}</p>
+        </div>
+        <div className="run-head-right">
+          <div className="run-id">
+            RUN <code>{activeRun.run_id}</code>
+            <button
+              className="copy-btn"
+              aria-label="Copy run ID"
+              onClick={() => navigator.clipboard?.writeText(activeRun.run_id)}
+            >
+              ▣
+            </button>
+          </div>
+          <Status status={activeRun.status} />
+        </div>
+      </div>
+      {activeRun.retry_of && (
+        <div className="retry-line">
+          Retry of{" "}
+          <button
+            className="text-action"
+            onClick={() =>
+              request<Run>(`/runs/${activeRun.retry_of}`)
+                .then(openRun)
+                .catch((e) => setError(e.message))
+            }
+          >
+            {shortId(activeRun.retry_of)}
+          </button>{" "}
+          · previous failure retained
+        </div>
+      )}
+      <div className="run-meta">
+        <span>ISSUED {date(activeRun.spec.issue_time)}</span>
+        <span>SEED {activeRun.spec.seed}</span>
+        <span>
+          {activeRun.spec.recipe_id.replaceAll("-", " ").toUpperCase()}
+        </span>
+        <span className="synthetic-label">
+          {activeRun.mode === "user_dataset"
+            ? "User supplied dataset · provenance unverified"
+            : "SYNTHETIC ENGINEERING FIXTURE"}
+        </span>
+      </div>
+      <div className="mobile-tabs" role="tablist">
+        <button
+          className={view === "overview" ? "selected" : ""}
+          onClick={() => setView("overview")}
+        >
+          Overview
+        </button>
+        <button
+          className={view === "pipeline" ? "selected" : ""}
+          onClick={() => setView("pipeline")}
+        >
+          Pipeline
+        </button>
+        <button
+          className={view === "findings" ? "selected" : ""}
+          onClick={() => setView("findings")}
+        >
+          Findings
+        </button>
+      </div>
+      <section className={`workspace-grid ${view}`}>
+        <section className="panel evidence-panel">
+          <PanelTitle
+            kicker="EVIDENCE WORKSPACE"
+            title="Dataset evidence"
+            trailing={result ? `${result.cells.length} CELLS` : "AWAITING DATA"}
+          />
+          <div
+            className="layer-tabs"
+            role="tablist"
+            aria-label="Evidence layer"
+          >
+            {(["target", "prediction", "coverage"] as const).map((l) => (
+              <button
+                key={l}
+                className={layer === l ? "on" : ""}
+                onClick={() => setLayer(l)}
+              >
+                {l === "target"
+                  ? "Observation"
+                  : l === "prediction"
+                    ? "Prediction"
+                    : "Coverage"}
+              </button>
+            ))}
+          </div>
+          <EvidenceGrid
+            cells={result?.cells || []}
+            layer={layer}
+            selected={selectedCell}
+            onSelect={setSelectedCell}
+          />
+          <div className="map-legend">
+            <span>
+              <i className="legend-dot cyan" />{" "}
+              {layer === "target"
+                ? "Target label"
+                : layer === "prediction"
+                  ? "Model probability"
+                  : "Evidence available"}
+            </span>
+            <span>
+              <i className="legend-dot hatch" />{" "}
+              {layer === "prediction" ? "Unknown / not scored" : "Unknown"}
+            </span>
+            <span className="schematic-note">
+              Schematic grid · not a basemap
+            </span>
+          </div>
+          <div className="issued-control">
+            <span>ISSUE TIME</span>
+            <div className="time-track">
+              <span />
+              <b>{date(activeRun.spec.issue_time)}</b>
+            </div>
+            <span className="mono">FIXTURE REPLAY</span>
+          </div>
+        </section>
+        <aside className="panel inspector-panel">
+          <PanelTitle
+            kicker="INSPECTOR"
+            title={cell ? "Selected cell" : node?.name || "Run summary"}
+          />
+          {cell ? (
+            <CellDetails cell={cell} />
+          ) : node ? (
+            <div className="inspector-content">
+              <span className={`status-chip ${stageStatus(node)}`}>
+                {stageStatus(node)}
+              </span>
+              <p>
+                {node.detail || `Stage ${node.name} in the persisted pipeline.`}
+              </p>
+              <dl>
+                <dt>Stage ID</dt>
+                <dd>{node.id}</dd>
+                <dt>Started</dt>
+                <dd>{date(node.started_at)}</dd>
+                <dt>Finished</dt>
+                <dd>{date(node.finished_at)}</dd>
+                <dt>Dependencies</dt>
+                <dd>
+                  {plan?.stages
+                    .find((s) => s.id === node.id)
+                    ?.dependencies?.join(", ") || "See run graph"}
+                </dd>
+              </dl>
+            </div>
+          ) : (
+            <div className="inspector-content">
+              <p>
+                {activeRun.error ||
+                  "Select a pipeline stage or evidence cell to inspect its recorded details."}
+              </p>
+              <div className="summary-stat">
+                <strong>
+                  {activeRun.completed_stages}
+                  <small> / {activeRun.total_stages}</small>
+                </strong>
+                <span>STAGES COMPLETE</span>
+              </div>
+              <dl>
+                <dt>Created</dt>
+                <dd>{date(activeRun.created_at)}</dd>
+                <dt>Updated</dt>
+                <dd>{date(activeRun.updated_at)}</dd>
+                <dt>Run ID</dt>
+                <dd className="mono">{shortId(activeRun.run_id)}</dd>
+              </dl>
+            </div>
+          )}
+          {result && (
+            <div className="result-snippet">
+              <span className="eyebrow">RELEASE DECISION</span>
+              <div className={`decision ${result.release.decision}`}>
+                {result.release.decision.replaceAll("_", " ")}
+              </div>
+              <p>{result.release.reason}</p>
+            </div>
+          )}
+        </aside>
+      </section>
+      <section className="lower-grid">
+        <section className="panel event-panel">
+          <PanelTitle
+            kicker="PERSISTED ACTIVITY"
+            title="Run events"
+            trailing={`${events.length} EVENTS`}
+          />
+          <div className="event-list">
+            {events.length ? (
+              events
+                .slice(-8)
+                .reverse()
+                .map((e) => (
+                  <div className="event-row" key={e.seq}>
+                    <span className="event-dot" />
+                    <code>#{String(e.seq).padStart(3, "0")}</code>
+                    <span>{e.message}</span>
+                    <time>{date(e.emitted_at)}</time>
+                  </div>
+                ))
+            ) : (
+              <div className="empty-small">
+                Events appear as the worker records stage transitions.
+              </div>
+            )}
+          </div>
+        </section>
+        <section className="panel action-panel">
+          <PanelTitle
+            kicker="OUTPUTS"
+            title="Artifacts & findings"
+            trailing={result ? `${result.artifacts.length} FILES` : ""}
+          />
+          {result ? (
+            <>
+              <div className="output-summary">{result.summary}</div>
+              <div className="artifact-list">
+                {result.artifacts.map((a) => (
+                  <a
+                    key={a.filename}
+                    href={`${API}/runs/${encodeURIComponent(activeRun.run_id)}/artifacts/${encodeURIComponent(a.filename)}`}
+                    download
+                  >
+                    <span className="file-icon">↓</span>
+                    <span>
+                      <b>{a.filename}</b>
+                      <small>
+                        {(a.size_bytes / 1024).toFixed(1)} KB ·{" "}
+                        {shortId(a.sha256)}
+                      </small>
+                    </span>
+                    <span>Download</span>
+                  </a>
+                ))}
+              </div>
+              <a
+                className="text-action"
+                href={`${API}/runs/${encodeURIComponent(activeRun.run_id)}/artifacts/manifest.json`}
+                download
+              >
+                Download run manifest ↗
+              </a>
+            </>
+          ) : (
+            <div className="empty-small">
+              Metrics, test cards, and downloads appear after the pipeline
+              writes its result.
+            </div>
+          )}
+        </section>
+      </section>
+      {result && (
+        <section className="findings-section">
+          <div className="findings-heading">
+            <div>
+              <div className="eyebrow">MEASURED EVALUATION</div>
+              <h2>Model & blind spots</h2>
+            </div>
+            <span className="muted">
+              Same evaluation partition for each candidate
+            </span>
+          </div>
+          <div className="model-grid">
+            {result.models.map((m) => (
+              <article className="panel model-card" key={m.id}>
+                <span className="eyebrow">CANDIDATE MODEL</span>
+                <h3>{m.name}</h3>
+                <div className="metric-pair">
+                  <div>
+                    <strong>{metric(m.brier)}</strong>
+                    <small>Brier score</small>
+                  </div>
+                  <div>
+                    <strong>{metric(m.accuracy)}</strong>
+                    <small>Accuracy</small>
+                  </div>
+                </div>
+                <p>{m.n_evaluation} evaluation examples</p>
+                <a
+                  href={`${API}/runs/${encodeURIComponent(activeRun.run_id)}/artifacts/${encodeURIComponent(m.artifact)}`}
+                  download
+                >
+                  Model artifact ↗
+                </a>
+              </article>
+            ))}
+          </div>
+          <div className="test-grid">
+            {result.test_cards.map((t) => (
+              <article className="panel test-card" key={t.id}>
+                <span className={`test-status ${t.status}`}>{t.status}</span>
+                <h3>{t.name}</h3>
+                <p>{t.detail}</p>
+                <div className="test-metric">
+                  <span>{t.metric}</span>
+                  <b>{metric(t.value)}</b>
+                  <small>
+                    baseline {metric(t.baseline)} · n={t.sample_count}
+                  </small>
+                </div>
+                <code className="repro">{t.reproduction_command}</code>
+              </article>
+            ))}
+          </div>
+          <div className="panel release-card">
+            <div>
+              <span className="eyebrow">RELEASE GATES</span>
+              <h3>{result.release.decision.replaceAll("_", " ")}</h3>
+              <p>{result.release.reason}</p>
+            </div>
+            <div className="gate-list">
+              {result.release.gates.map((g) => (
+                <div key={g.name}>
+                  <span className={`gate-icon ${g.status}`}>
+                    {g.status === "pass"
+                      ? "✓"
+                      : g.status === "fail"
+                        ? "!"
+                        : "·"}
+                  </span>
+                  <span>
+                    <b>{g.name}</b>
+                    <small>{g.detail}</small>
+                  </span>
+                  <em>{g.status}</em>
+                </div>
+              ))}
+            </div>
+            <ul>
+              {result.release.limitations.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
+      {activeRun.status === "failed" && (
+        <div className="error-banner">
+          <div>
+            <b>Run failed</b>
+            <span>
+              {activeRun.error ||
+                "The worker recorded a failure. Its prior attempt remains available."}
+            </span>
+          </div>
+          <button className="button primary" disabled={busy} onClick={retry}>
+            {busy ? "Retrying…" : "Retry as new run"}
+          </button>
+        </div>
+      )}
+      <footer className="workspace-footer">
+        <span>ORBITFORGE / PROJECT</span>
+        <button className="text-action" onClick={goFactory}>
+          ← Factory home
+        </button>
+        <span>ENGINEERING EVIDENCE</span>
+      </footer>
+    </main>
+  ) : null;
+  const workflowRun = projectWorkflow(project, activeRun);
+  const requiredPending =
+    project?.requests.filter((r) => r.status === "pending" && r.required) || [];
   return (
     <div className="app-shell">
       <header className="topbar">
         <a
           className="brand"
-          href="#home"
-          onClick={() => {
-            setActiveRun(null);
-            setResult(null);
-            runUrl();
-            runUrl();
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            goFactory();
           }}
         >
           <OrbitMark />
@@ -515,34 +1365,36 @@ function App() {
         </a>
         <nav>
           <button
-            className={!activeRun ? "nav-link active" : "nav-link"}
-            onClick={() => {
-              setActiveRun(null);
-              setResult(null);
-            }}
+            className={!project ? "nav-link active" : "nav-link"}
+            onClick={goFactory}
           >
-            Missions
+            Factory
           </button>
           <button
-            className="nav-link"
-            onClick={() => {
-              setActiveRun(null);
-              setResult(null);
-              runUrl();
-              window.setTimeout(
-                () =>
-                  document
-                    .getElementById("recent-runs")
-                    ?.scrollIntoView({ behavior: "smooth" }),
-                50,
-              );
-            }}
+            className={project ? "nav-link active" : "nav-link"}
+            onClick={() =>
+              project
+                ? window.scrollTo(0, 0)
+                : document
+                    .getElementById("projects")
+                    ?.scrollIntoView({ behavior: "smooth" })
+            }
           >
-            Runs <span className="nav-count">{runs.length || ""}</span>
+            Projects <span className="nav-count">{projects.length || ""}</span>
           </button>
         </nav>
-        <div className="system-state">
-          <span className={`pulse ${health}`} />
+        <div
+          className="system-state"
+          role="status"
+          aria-label={
+            health === "online"
+              ? "Systems online"
+              : health === "offline"
+                ? "API offline"
+                : "Connecting"
+          }
+        >
+          <span className={"pulse " + health} />
           <span>
             {health === "online"
               ? "SYSTEMS NOMINAL"
@@ -550,913 +1402,188 @@ function App() {
                 ? "API OFFLINE"
                 : "CONNECTING"}
           </span>
-          <span className="mode-pill">
-            {activeRun?.mode === "user_dataset" ||
-            (!activeRun && selected === "custom-csv")
-              ? "USER DATA"
-              : "FIXTURE MODE"}
-          </span>
+          <span className="mode-pill">LOCAL FACTORY</span>
         </div>
       </header>
       {error && (
         <div className="global-error" role="alert">
           <span>{error}</span>
           <button
+            aria-label="Dismiss notification"
             onClick={() => setError("")}
             style={{ background: "none", marginLeft: "auto" }}
-            aria-label="Dismiss notification"
           >
             ×
           </button>
         </div>
       )}
-      {activeRun ? (
-        <main className="workspace" id="home">
-          <div className="workspace-head">
+      {project ? (
+        <main className="project-page">
+          <div className="project-breadcrumb">
+            <button onClick={goFactory}>← Factory home</button>
+            <span>/</span>
+            <span>Project workspace</span>
+          </div>
+          <header className="project-page-header">
             <div>
-              <div className="eyebrow">
-                <span className="eyebrow-dot" /> MISSION RUN /{" "}
-                {activeRun.mode.replaceAll("_", " ").toUpperCase()}
-              </div>
-              <h1>{activeRun.spec.name}</h1>
-              <p>{activeRun.spec.brief}</p>
+              <span className="eyebrow">PROJECT / MISSION CONTROL</span>
+              <h1>{project.name}</h1>
+              <p>
+                {project.brief ||
+                  "Give this project a direction. Every run and decision stays here."}
+              </p>
             </div>
-            <div className="run-head-right">
-              <div className="run-id">
-                RUN <code>{activeRun.run_id}</code>
-                <button
-                  className="copy-btn"
-                  aria-label="Copy run ID"
-                  onClick={() =>
-                    navigator.clipboard?.writeText(activeRun.run_id)
-                  }
-                >
-                  ▣
-                </button>
-              </div>
-              <Status status={activeRun.status} />
+            <div className="project-header-actions">
+              <span className={"project-status " + project.status}>
+                {project.status.replaceAll("_", " ")}
+              </span>
+              <button className="button secondary" onClick={configure}>
+                Configure next run ↗
+              </button>
+              <span className="project-route-id">{project.project_id}</span>
             </div>
-          </div>
-          {activeRun.retry_of && (
-            <div className="retry-line">
-              Retry of{" "}
+          </header>
+          <div className="project-run-bar">
+            <label>
+              Viewing run
+              <select
+                aria-label="Viewing run"
+                value={activeRun?.run_id || ""}
+                onChange={(e) => {
+                  const r = project.runs.find(
+                    (r) => r.run_id === e.target.value,
+                  );
+                  if (r) openRun(r);
+                }}
+              >
+                <option value="">No run selected</option>
+                {project.runs.map((r, i) => (
+                  <option value={r.run_id} key={r.run_id}>
+                    {i === 0 ? "Latest · " : ""}
+                    {shortId(r.run_id)} · {r.status.replaceAll("_", " ")}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="project-section-nav">
               <button
-                className="text-action"
                 onClick={() =>
-                  request<Run>(`/runs/${activeRun.retry_of}`)
-                    .then(openRun)
-                    .catch((e) => setError(e.message))
+                  document
+                    .getElementById("project-workflow")
+                    ?.scrollIntoView({ behavior: "smooth" })
                 }
               >
-                {shortId(activeRun.retry_of)}
-              </button>{" "}
-              · previous failure retained
-            </div>
-          )}
-          <div className="run-meta">
-            <span>ISSUED {date(activeRun.spec.issue_time)}</span>
-            <span>SEED {activeRun.spec.seed}</span>
-            <span>
-              {activeRun.spec.recipe_id.replaceAll("-", " ").toUpperCase()}
-            </span>
-            <span className="synthetic-label">
-              {activeRun.mode === "user_dataset"
-                ? "User supplied dataset · provenance unverified"
-                : "SYNTHETIC ENGINEERING FIXTURE"}
-            </span>
-          </div>
-          <div className="mobile-tabs" role="tablist">
-            <button
-              className={view === "overview" ? "selected" : ""}
-              onClick={() => setView("overview")}
-            >
-              Overview
-            </button>
-            <button
-              className={view === "pipeline" ? "selected" : ""}
-              onClick={() => setView("pipeline")}
-            >
-              Pipeline
-            </button>
-            <button
-              className={view === "findings" ? "selected" : ""}
-              onClick={() => setView("findings")}
-            >
-              Findings
-            </button>
-          </div>
-          <section className={`workspace-grid ${view}`}>
-            <aside className="panel pipeline-panel">
-              <PanelTitle
-                kicker="FACTORY GRAPH"
-                title="Run pipeline"
-                trailing={`${activeRun.completed_stages} / ${activeRun.total_stages}`}
-              />
-              <div className="stage-list">
-                {activeRun.stages.map((s, i) => (
-                  <React.Fragment key={s.id}>
-                    <button
-                      className={`stage-node ${stageStatus(s)} ${selectedStage === s.id ? "chosen" : ""}`}
-                      onClick={() => setSelectedStage(s.id)}
-                    >
-                      <span className="stage-symbol">
-                        {stageStatus(s) === "succeeded" ? (
-                          "✓"
-                        ) : stageStatus(s) === "failed" ? (
-                          "!"
-                        ) : stageStatus(s) === "running" ? (
-                          <i className="mini-spinner" />
-                        ) : (
-                          `0${i + 1}`
-                        )}
-                      </span>
-                      <span>
-                        <b>{s.name}</b>
-                        <small>
-                          {s.detail || stageStatus(s).replace("_", " ")}
-                        </small>
-                      </span>
-                      <span className={`stage-state ${stageStatus(s)}`}>
-                        {stageStatus(s)}
-                      </span>
-                    </button>
-                    {i < activeRun.stages.length - 1 && (
-                      <div
-                        className={`stage-connector ${stageStatus(s) === "succeeded" ? "done" : ""}`}
-                      />
-                    )}
-                  </React.Fragment>
-                ))}
-              </div>
-              <div className="stage-footnote">
-                Transitions are read from persisted run records.
-              </div>
-            </aside>
-            <section className="panel evidence-panel">
-              <PanelTitle
-                kicker="EVIDENCE WORKSPACE"
-                title="Dataset evidence"
-                trailing={
-                  result ? `${result.cells.length} CELLS` : "AWAITING DATA"
-                }
-              />
-              <div
-                className="layer-tabs"
-                role="tablist"
-                aria-label="Evidence layer"
-              >
-                {(["target", "prediction", "coverage"] as const).map((l) => (
-                  <button
-                    key={l}
-                    className={layer === l ? "on" : ""}
-                    onClick={() => setLayer(l)}
-                  >
-                    {l === "target"
-                      ? "Observation"
-                      : l === "prediction"
-                        ? "Prediction"
-                        : "Coverage"}
-                  </button>
-                ))}
-              </div>
-              <EvidenceGrid
-                cells={result?.cells || []}
-                layer={layer}
-                selected={selectedCell}
-                onSelect={setSelectedCell}
-              />
-              <div className="map-legend">
-                <span>
-                  <i className="legend-dot cyan" />{" "}
-                  {layer === "target"
-                    ? "Target label"
-                    : layer === "prediction"
-                      ? "Model probability"
-                      : "Evidence available"}
-                </span>
-                <span>
-                  <i className="legend-dot hatch" />{" "}
-                  {layer === "prediction" ? "Unknown / not scored" : "Unknown"}
-                </span>
-                <span className="schematic-note">
-                  Schematic grid · not a basemap
-                </span>
-              </div>
-              <div className="issued-control">
-                <span>ISSUE TIME</span>
-                <div className="time-track">
-                  <span />
-                  <b>{date(activeRun.spec.issue_time)}</b>
-                </div>
-                <span className="mono">FIXTURE REPLAY</span>
-              </div>
-            </section>
-            <aside className="panel inspector-panel">
-              <PanelTitle
-                kicker="INSPECTOR"
-                title={cell ? "Selected cell" : node?.name || "Run summary"}
-              />
-              {cell ? (
-                <CellDetails cell={cell} />
-              ) : node ? (
-                <div className="inspector-content">
-                  <span className={`status-chip ${stageStatus(node)}`}>
-                    {stageStatus(node)}
-                  </span>
-                  <p>
-                    {node.detail ||
-                      `Stage ${node.name} in the persisted pipeline.`}
-                  </p>
-                  <dl>
-                    <dt>Stage ID</dt>
-                    <dd>{node.id}</dd>
-                    <dt>Started</dt>
-                    <dd>{date(node.started_at)}</dd>
-                    <dt>Finished</dt>
-                    <dd>{date(node.finished_at)}</dd>
-                    <dt>Dependencies</dt>
-                    <dd>
-                      {plan?.stages
-                        .find((s) => s.id === node.id)
-                        ?.dependencies.join(", ") || "See run graph"}
-                    </dd>
-                  </dl>
-                </div>
-              ) : (
-                <div className="inspector-content">
-                  <p>
-                    {activeRun.error ||
-                      "Select a pipeline stage or evidence cell to inspect its recorded details."}
-                  </p>
-                  <div className="summary-stat">
-                    <strong>
-                      {activeRun.completed_stages}
-                      <small> / {activeRun.total_stages}</small>
-                    </strong>
-                    <span>STAGES COMPLETE</span>
-                  </div>
-                  <dl>
-                    <dt>Created</dt>
-                    <dd>{date(activeRun.created_at)}</dd>
-                    <dt>Updated</dt>
-                    <dd>{date(activeRun.updated_at)}</dd>
-                    <dt>Run ID</dt>
-                    <dd className="mono">{shortId(activeRun.run_id)}</dd>
-                  </dl>
-                </div>
-              )}
-              {result && (
-                <div className="result-snippet">
-                  <span className="eyebrow">RELEASE DECISION</span>
-                  <div className={`decision ${result.release.decision}`}>
-                    {result.release.decision.replaceAll("_", " ")}
-                  </div>
-                  <p>{result.release.reason}</p>
-                </div>
-              )}
-            </aside>
-          </section>
-          <section className="lower-grid">
-            <section className="panel event-panel">
-              <PanelTitle
-                kicker="PERSISTED ACTIVITY"
-                title="Run events"
-                trailing={`${events.length} EVENTS`}
-              />
-              <div className="event-list">
-                {events.length ? (
-                  events
-                    .slice(-8)
-                    .reverse()
-                    .map((e) => (
-                      <div className="event-row" key={e.seq}>
-                        <span className="event-dot" />
-                        <code>#{String(e.seq).padStart(3, "0")}</code>
-                        <span>{e.message}</span>
-                        <time>{date(e.emitted_at)}</time>
-                      </div>
-                    ))
-                ) : (
-                  <div className="empty-small">
-                    Events appear as the worker records stage transitions.
-                  </div>
-                )}
-              </div>
-            </section>
-            <section className="panel action-panel">
-              <PanelTitle
-                kicker="OUTPUTS"
-                title="Artifacts & findings"
-                trailing={result ? `${result.artifacts.length} FILES` : ""}
-              />
-              {result ? (
-                <>
-                  <div className="output-summary">{result.summary}</div>
-                  <div className="artifact-list">
-                    {result.artifacts.map((a) => (
-                      <a
-                        key={a.filename}
-                        href={`${API}/runs/${encodeURIComponent(activeRun.run_id)}/artifacts/${encodeURIComponent(a.filename)}`}
-                        download
-                      >
-                        <span className="file-icon">↓</span>
-                        <span>
-                          <b>{a.filename}</b>
-                          <small>
-                            {(a.size_bytes / 1024).toFixed(1)} KB ·{" "}
-                            {shortId(a.sha256)}
-                          </small>
-                        </span>
-                        <span>Download</span>
-                      </a>
-                    ))}
-                  </div>
-                  <a
-                    className="text-action"
-                    href={`${API}/runs/${encodeURIComponent(activeRun.run_id)}/artifacts/manifest.json`}
-                    download
-                  >
-                    Download run manifest ↗
-                  </a>
-                </>
-              ) : (
-                <div className="empty-small">
-                  Metrics, test cards, and downloads appear after the pipeline
-                  writes its result.
-                </div>
-              )}
-            </section>
-          </section>
-          {result && (
-            <section className="findings-section">
-              <div className="findings-heading">
-                <div>
-                  <div className="eyebrow">MEASURED EVALUATION</div>
-                  <h2>Model & blind spots</h2>
-                </div>
-                <span className="muted">
-                  Same evaluation partition for each candidate
-                </span>
-              </div>
-              <div className="model-grid">
-                {result.models.map((m) => (
-                  <article className="panel model-card" key={m.id}>
-                    <span className="eyebrow">CANDIDATE MODEL</span>
-                    <h3>{m.name}</h3>
-                    <div className="metric-pair">
-                      <div>
-                        <strong>{metric(m.brier)}</strong>
-                        <small>Brier score</small>
-                      </div>
-                      <div>
-                        <strong>{metric(m.accuracy)}</strong>
-                        <small>Accuracy</small>
-                      </div>
-                    </div>
-                    <p>{m.n_evaluation} evaluation examples</p>
-                    <a
-                      href={`${API}/runs/${encodeURIComponent(activeRun.run_id)}/artifacts/${encodeURIComponent(m.artifact)}`}
-                      download
-                    >
-                      Model artifact ↗
-                    </a>
-                  </article>
-                ))}
-              </div>
-              <div className="test-grid">
-                {result.test_cards.map((t) => (
-                  <article className="panel test-card" key={t.id}>
-                    <span className={`test-status ${t.status}`}>
-                      {t.status}
-                    </span>
-                    <h3>{t.name}</h3>
-                    <p>{t.detail}</p>
-                    <div className="test-metric">
-                      <span>{t.metric}</span>
-                      <b>{metric(t.value)}</b>
-                      <small>
-                        baseline {metric(t.baseline)} · n={t.sample_count}
-                      </small>
-                    </div>
-                    <code className="repro">{t.reproduction_command}</code>
-                  </article>
-                ))}
-              </div>
-              <div className="panel release-card">
-                <div>
-                  <span className="eyebrow">RELEASE GATES</span>
-                  <h3>{result.release.decision.replaceAll("_", " ")}</h3>
-                  <p>{result.release.reason}</p>
-                </div>
-                <div className="gate-list">
-                  {result.release.gates.map((g) => (
-                    <div key={g.name}>
-                      <span className={`gate-icon ${g.status}`}>
-                        {g.status === "pass"
-                          ? "✓"
-                          : g.status === "fail"
-                            ? "!"
-                            : "·"}
-                      </span>
-                      <span>
-                        <b>{g.name}</b>
-                        <small>{g.detail}</small>
-                      </span>
-                      <em>{g.status}</em>
-                    </div>
-                  ))}
-                </div>
-                <ul>
-                  {result.release.limitations.map((x) => (
-                    <li key={x}>{x}</li>
-                  ))}
-                </ul>
-              </div>
-            </section>
-          )}
-          {activeRun.status === "failed" && (
-            <div className="error-banner">
-              <div>
-                <b>Run failed</b>
-                <span>
-                  {activeRun.error ||
-                    "The worker recorded a failure. Its prior attempt remains available."}
-                </span>
-              </div>
+                Workflow
+              </button>
               <button
-                className="button primary"
-                disabled={busy}
-                onClick={retry}
+                onClick={() =>
+                  document
+                    .getElementById("project-requests")
+                    ?.scrollIntoView({ behavior: "smooth" })
+                }
               >
-                {busy ? "Retrying…" : "Retry as new run"}
+                Coordinator{" "}
+                {requiredPending.length ? "· " + requiredPending.length : ""}
+              </button>
+              <button
+                onClick={() =>
+                  document
+                    .getElementById("run-report")
+                    ?.scrollIntoView({ behavior: "smooth" })
+                }
+              >
+                Run report & outputs
               </button>
             </div>
-          )}
-          <footer className="workspace-footer">
-            <span>ORBITFORGE / MISSION CONTROL</span>
-            <button
-              className="text-action"
-              onClick={() => {
-                setActiveRun(null);
-                setResult(null);
-                runUrl();
-                window.scrollTo(0, 0);
-              }}
-            >
-              ← Return to missions
-            </button>
-            <span>NO OPERATIONAL CLEARANCE IMPLIED</span>
-          </footer>
-        </main>
-      ) : (
-        <main className="catalog" id="home">
-          <section className="hero">
-            <div className="hero-copy">
-              <div className="eyebrow">
-                <span className="eyebrow-dot" /> MODEL FACTORY / LOCAL FIXTURE
-              </div>
-              <h1>
-                Build a model.
-                <br />
-                <em>Inspect its blind spots.</em>
-              </h1>
-              <p>
-                Turn geospatial evidence into a traceable decision release.
-                Every run persists its stages, findings, and artifacts for
-                inspection.
-              </p>
-              <div className="hero-actions">
-                <button
-                  className="button primary"
-                  disabled={busy || health !== "online"}
-                  onClick={launchSample}
-                >
-                  Launch sample mission ↗
-                </button>
-                <button
-                  className="button secondary"
-                  onClick={() =>
-                    document
-                      .getElementById("mission-brief")
-                      ?.scrollIntoView({ behavior: "smooth" })
-                  }
-                >
-                  Define your mission →
-                </button>
-              </div>
-              <div className="hero-bottom">
-                <span>
-                  <i className="tiny-check">✓</i> Reproducible runs
-                </span>
-                <span>
-                  <i className="tiny-check">✓</i> Evidence lineage
-                </span>
-                <span>
-                  <i className="tiny-check">✓</i> Measured gates
-                </span>
-              </div>
-            </div>
-            <OrbitalArt />
-            <div className="hero-index">
-              01 <span>—</span> EVIDENCE TO DECISION
-            </div>
-          </section>
-          <section className="mission-section">
-            <div className="section-heading">
+          </div>
+          <div id="project-requests">
+            <CoordinatorPanel
+              project={project}
+              onUpdated={onProjectUpdated}
+              onConfigure={configure}
+            />
+          </div>
+          {activeRun?.status === "waiting_for_input" && (
+            <div className="project-paused-band">
+              <span>◷</span>
               <div>
-                <div className="eyebrow">MISSION CATALOG</div>
-                <h2>Choose a mission profile</h2>
-              </div>
-              <span className="muted">
-                One evidence factory · bounded local runs
-              </span>
-            </div>
-            <div className="mission-grid">
-              {[
-                {
-                  id: "surface-water",
-                  tag: "01 / SURFACE WATER",
-                  title: "Surface water",
-                  description:
-                    "Estimate observed surface water from a synthetic geospatial evidence fixture.",
-                  art: "water",
-                  readiness: "READY TO PLAN",
-                  target: "Binary target · water observed",
-                },
-                {
-                  id: "canopy-stress",
-                  tag: "02 / CANOPY STRESS",
-                  title: "Canopy stress",
-                  description:
-                    "Train and verify a classifier against a separate synthetic vegetation dataset.",
-                  art: "canopy",
-                  readiness: "RECIPE PROFILE",
-                  target: "Binary target · canopy stress",
-                },
-                {
-                  id: "custom-csv",
-                  tag: "03 / CUSTOM EVIDENCE",
-                  title: "Bring a dataset",
-                  description:
-                    "Upload a bounded numeric CSV, choose its target and feature columns.",
-                  art: "custom",
-                  readiness: "USER SUPPLIED",
-                  target: "Lineage is unverified",
-                },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  className={`mission-card ${selected === m.id ? "selected" : ""}`}
-                  onClick={() => setSelected(m.id as typeof selected)}
-                >
-                  <div className={`mission-art ${m.art}`}>
-                    <div className="art-rings" />
-                    <span className="art-code">{m.tag.slice(0, 2)}</span>
-                    <span className="readiness">
-                      <i /> {m.readiness}
-                    </span>
-                  </div>
-                  <div className="mission-content">
-                    <div className="card-tag">{m.tag}</div>
-                    <h3>{m.title}</h3>
-                    <p>{m.description}</p>
-                    <span className="mission-target">{m.target}</span>
-                    <span className="card-select">
-                      {selected === m.id
-                        ? "PROFILE SELECTED"
-                        : "SELECT PROFILE"}{" "}
-                      <b>↗</b>
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-          <section className="command-section" id="mission-brief">
-            <div className="command-title">
-              <span className="command-icon">⌘</span>
-              <div>
-                <span className="eyebrow">MISSION BRIEF</span>
-                <h2>Define a mission</h2>
+                <strong>Waiting for your direction</strong>
                 <p>
-                  Review the request and its normalized specification before
-                  starting a run.
+                  The dependent stage is paused. Answer the required coordinator
+                  request above to resume.
                 </p>
               </div>
             </div>
-            <div className="form-grid">
-              <label className="field wide">
-                Mission name
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  maxLength={80}
-                  minLength={2}
-                />
-              </label>
-              <label className="field">
-                Recipe
-                <select
-                  aria-label="Recipe"
-                  value={selected}
-                  onChange={(e) =>
-                    setSelected(e.target.value as typeof selected)
-                  }
-                >
-                  {recipes.length ? (
-                    recipes.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                      </option>
-                    ))
-                  ) : (
-                    <>
-                      <option value="surface-water">Surface water</option>
-                      <option value="canopy-stress">Canopy stress</option>
-                      <option value="custom-csv">Custom CSV</option>
-                    </>
-                  )}
-                </select>
-              </label>
-              <label className="field">
-                Stress condition
-                <select
-                  value={stress}
-                  onChange={(e) => setStress(e.target.value as Spec["stress"])}
-                >
-                  <option value="none">None</option>
-                  <option value="sensor_dropout">Sensor dropout</option>
-                  <option value="degraded_candidate">Degraded candidate</option>
-                </select>
-              </label>
-              <label className="field wide">
-                Mission brief
-                <textarea
-                  value={brief}
-                  onChange={(e) => setBrief(e.target.value)}
-                  maxLength={1000}
-                  rows={2}
-                />
-                <small>{brief.length} / 1000</small>
-              </label>
-              <label className="field">
-                Seed
-                <input
-                  type="number"
-                  value={seed}
-                  min={0}
-                  max={1000000}
-                  onChange={(e) => setSeed(Number(e.target.value))}
-                />
-              </label>
-              <label className="field">
-                Sample count <span className="optional">FIXTURE</span>
-                <input
-                  type="number"
-                  value={sampleCount}
-                  min={120}
-                  max={2000}
-                  disabled={selected === "custom-csv"}
-                  onChange={(e) => setSampleCount(Number(e.target.value))}
-                />
-              </label>
-              <label className="field">
-                Issue time
-                <input
-                  type="datetime-local"
-                  value={issueTime}
-                  onChange={(e) => setIssueTime(e.target.value)}
-                />
-              </label>
-              {selected === "custom-csv" && (
-                <div className="csv-config">
-                  <div className="csv-upload">
-                    <div>
-                      <b>Evidence CSV</b>
-                      <small>Numeric features · max 2 MB and 5,000 rows</small>
-                      <a
-                        className="text-action"
-                        href="/api/v1/examples/classifier.csv"
-                        download
-                      >
-                        Download sample CSV (target: outcome) ↗
-                      </a>
-                    </div>
-                    <label className="button secondary">
-                      {dataset ? `Replace ${dataset.name}` : "Choose CSV"}
-                      <input
-                        type="file"
-                        accept=".csv,text/csv"
-                        onChange={(e) => upload(e.target.files?.[0])}
-                      />
-                    </label>
-                  </div>
-                  {dataset && (
-                    <>
-                      <div className="dataset-ready">
-                        <span className="tiny-check">✓</span>{" "}
-                        {dataset.row_count} rows received ·{" "}
-                        {dataset.columns.length} columns · dataset{" "}
-                        {shortId(dataset.dataset_id)}
-                      </div>
-                      <div className="column-selects">
-                        <label className="field">
-                          Binary target
-                          <select
-                            aria-label="Binary target"
-                            value={target}
-                            onChange={(e) => {
-                              setTarget(e.target.value);
-                              setFeatures(
-                                features.filter((x) => x !== e.target.value),
-                              );
-                            }}
-                          >
-                            <option value="">Select target</option>
-                            {dataset.columns.map((c) => (
-                              <option key={c}>{c}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <div className="feature-checks">
-                          <span className="field-label">
-                            FEATURE COLUMNS · MAX 12 · FIRST SELECTED IS
-                            REQUIRED
-                          </span>
-                          {dataset.columns
-                            .filter((c) => c !== target)
-                            .map((c) => (
-                              <label key={c}>
-                                <input
-                                  type="checkbox"
-                                  checked={features.includes(c)}
-                                  onChange={(e) =>
-                                    setFeatures(
-                                      e.target.checked
-                                        ? [...features, c]
-                                        : features.filter((x) => x !== c),
-                                    )
-                                  }
-                                />
-                                {c}
-                              </label>
-                            ))}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              <div className="form-actions">
-                <div>
-                  <span className="mode-pill">
-                    {recipe?.mode?.replaceAll("_", " ") || "SYNTHETIC FIXTURE"}
-                  </span>
-                  <span className="mode-explainer">
-                    {selected === "custom-csv"
-                      ? "User-supplied dataset; labels and event independence are unverified."
-                      : "Synthetic engineering data proves plumbing only; it does not establish operational readiness."}
-                  </span>
-                </div>
-                <button
-                  className="button primary"
-                  disabled={!canPlan}
-                  onClick={createPlan}
-                >
-                  {busy ? "Working…" : "Review mission plan"} <b>→</b>
-                </button>
-              </div>
-              {error && (
-                <div className="inline-error" role="alert">
-                  <b>Action could not complete</b>
-                  <span>{error}</span>
-                  <button
-                    onClick={() => setError("")}
-                    aria-label="Dismiss error"
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-              {plan && (
-                <div className="plan-preview">
-                  <div className="plan-head">
-                    <div>
-                      <span className="eyebrow">
-                        PLAN PREVIEW · NO RUN STARTED
-                      </span>
-                      <h3>{plan.spec.name}</h3>
-                      <p>{plan.spec.brief}</p>
-                    </div>
-                    <span className="plan-badge">
-                      {plan.mode.replaceAll("_", " ")}
-                    </span>
-                  </div>
-                  <div className="plan-facts">
-                    <span>
-                      <small>RECIPE</small>
-                      {plan.spec.recipe_id}
-                    </span>
-                    <span>
-                      <small>ISSUE TIME</small>
-                      {date(plan.spec.issue_time)}
-                    </span>
-                    <span>
-                      <small>SAMPLE / SEED</small>
-                      {plan.spec.sample_count} / {plan.spec.seed}
-                    </span>
-                    <span>
-                      <small>STRESS</small>
-                      {plan.spec.stress.replaceAll("_", " ")}
-                    </span>
-                  </div>
-                  <div className="plan-stages">
-                    {plan.stages.map((s, i) => (
-                      <span key={s.id}>
-                        {i > 0 && <i>→</i>}
-                        {s.name}
-                      </span>
-                    ))}
-                  </div>
-                  {plan.limitations.map((x) => (
-                    <p className="limitation" key={x}>
-                      ⓘ {x}
-                    </p>
-                  ))}
-                  <button
-                    className="button primary launch-button"
-                    disabled={busy}
-                    onClick={launch}
-                  >
-                    {busy ? "Launching…" : "Launch persisted run"} <b>↗</b>
-                  </button>
-                </div>
-              )}
-            </div>
-          </section>
-          <section className="recent-section" id="recent-runs">
-            <div className="section-heading">
+          )}
+          <section className="project-workflow" id="project-workflow">
+            <div className="project-workflow-heading">
               <div>
-                <div className="eyebrow">RUN REGISTRY</div>
-                <h2>Recent missions</h2>
+                <span className="eyebrow">THE WORK BEHIND YOUR PROJECT</span>
+                <h2>Follow the flight path</h2>
               </div>
-              <button
-                className="text-action"
-                onClick={() =>
-                  request<{ runs: Run[] }>("/runs")
-                    .then((x) => setRuns(x.runs))
-                    .catch((e) => setError(e.message))
-                }
-              >
-                Refresh registry ↻
-              </button>
+              <span className="project-workflow-note">
+                Recorded stage progress.
+                <br />
+                Branch structure · sequential runtime.
+              </span>
             </div>
-            {runs.length ? (
-              <div className="runs-table">
-                <div className="runs-header">
-                  <span>MISSION / RUN ID</span>
-                  <span>STATUS</span>
-                  <span>PROGRESS</span>
-                  <span>UPDATED</span>
-                  <span />
-                </div>
-                {runs.slice(0, 8).map((r) => (
-                  <button
-                    key={r.run_id}
-                    className="run-row"
-                    onClick={() => openRun(r)}
-                  >
-                    <span>
-                      <b>{r.spec.name}</b>
-                      <small>
-                        {shortId(r.run_id)} · {r.mode.replaceAll("_", " ")}
-                      </small>
-                    </span>
-                    <Status status={r.status} />
-                    <span>
-                      {r.completed_stages} / {r.total_stages} stages
-                    </span>
-                    <time>{date(r.updated_at)}</time>
-                    <b className="arrow">↗</b>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="empty-runs">
-                <span className="empty-orbit">◎</span>
-                <b>No runs recorded</b>
-                <span>
-                  Create a mission plan, inspect its stages, then launch.
-                </span>
-              </div>
-            )}
+            <ModuleDeck
+              run={workflowRun}
+              selected={selectedModule}
+              onSelect={selectModule}
+            />
+            <div className="project-module-detail">
+              <ModuleDetail
+                moduleId={selectedModule}
+                run={workflowRun}
+                result={result}
+                events={events}
+              />
+            </div>
           </section>
-          <footer className="catalog-footer">
-            <span>ORBITFORGE / MISSION CONTROL</span>
-            <span>LOCAL FIXTURE · TRACEABLE BY DESIGN</span>
-            <span>v0.1 / DEC 2026</span>
-          </footer>
+          {(editing || (!activeRun && !!project.spec)) && (
+            <>
+              {requiredPending.some(
+                (r) => r.kind === "direction" || r.kind === "dataset",
+              ) && (
+                <div className="request-blocked-notice">
+                  Complete the required input below. Valid configuration
+                  resolves the input request before launch.
+                </div>
+              )}
+              {composer}
+            </>
+          )}
+          {!activeRun && !editing && (
+            <section className="project-no-run">
+              <span>✦</span>
+              <div>
+                <h3>A project ready for its first direction.</h3>
+                <p>
+                  Answer the coordinator request to choose evidence, then
+                  configure and launch a run.
+                </p>
+              </div>
+            </section>
+          )}
+          {runReport}
         </main>
+      ) : (
+        <FactoryHome
+          runCount={runs.length}
+          projects={projects}
+          preview={preview}
+          result={previewResult}
+          events={previewEvents}
+          onPreview={setPreviewId}
+          onOpen={(p) => {
+            void openProject(p);
+          }}
+          onCreate={createProject}
+          onSample={launchSample}
+          busy={busy}
+          online={health === "online"}
+        />
       )}
     </div>
   );

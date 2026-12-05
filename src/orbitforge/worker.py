@@ -8,7 +8,7 @@ from .store import Store, STAGES
 log = logging.getLogger(__name__)
 
 
-class _WorkerStopping(Exception):
+class _WorkerStopping(BaseException):
     """Internal signal to leave a waiting checkpoint recoverable on shutdown."""
 
 

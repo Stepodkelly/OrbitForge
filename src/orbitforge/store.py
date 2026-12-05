@@ -517,7 +517,7 @@ class Store:
             )
             # A validated configure request resolves configured direction/dataset questions.
             c.execute(
-                "UPDATE requests SET status='resolved',answer=?,resolved_at=? WHERE project_id=? AND status='pending' AND kind IN ('direction','dataset','configuration')",
+                "UPDATE requests SET status='resolved',answer=?,resolved_at=? WHERE project_id=? AND status='pending' AND kind='direction'",
                 (
                     json.dumps(
                         {
@@ -529,20 +529,23 @@ class Store:
                     project_id,
                 ),
             )
-            if spec.get("recipe_id") != "custom-csv":
-                c.execute(
-                    "UPDATE requests SET status='resolved',answer=?,resolved_at=? WHERE project_id=? AND kind='dataset' AND status='pending'",
-                    (
-                        json.dumps(
-                            {
-                                "option_id": "use-fixture",
-                                "note": "Preset recipe uses its fixture",
-                            }
-                        ),
-                        now,
-                        project_id,
+            c.execute(
+                "UPDATE requests SET status='resolved',answer=?,resolved_at=? WHERE project_id=? AND kind='dataset' AND status='pending'",
+                (
+                    json.dumps(
+                        {
+                            "option_id": "configure-dataset"
+                            if spec.get("recipe_id") == "custom-csv"
+                            else "use-fixture",
+                            "note": "Resolved by validated dataset configuration"
+                            if spec.get("recipe_id") == "custom-csv"
+                            else "Preset recipe uses its fixture",
+                        }
                     ),
-                )
+                    now,
+                    project_id,
+                ),
+            )
         return self.project(project_id)
 
     def project_row(self, project_id):

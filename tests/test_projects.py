@@ -279,3 +279,103 @@ def test_integrations_report_presence_only(tmp_path, monkeypatch):
             x["id"] == "openai" and x["status"] == "available"
             for x in body["integrations"]
         )
+
+
+def test_real_pipeline_wait_shutdown_does_not_fabricate_failed_stages(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        project = client.post(
+            "/api/v1/projects",
+            json={
+                "name": "Real paused pipeline",
+                "brief": "Keep shutdown separate from failure",
+            },
+        ).json()
+        pid = project["project_id"]
+        client.post(f"/api/v1/projects/{pid}/configure", json=mission())
+        project = client.post(
+            f"/api/v1/projects/{pid}/requests",
+            json={
+                "title": "Review before training",
+                "description": "Continue the frozen plan when reviewed.",
+                "stage_id": "train",
+                "kind": "review",
+                "required": True,
+                "options": [
+                    {"id": "continue", "label": "Continue", "description": "Proceed"}
+                ],
+            },
+        ).json()
+        req = next(r for r in project["requests"] if r["kind"] == "review")
+        run = client.post("/api/v1/runs", json={"project_id": pid}).json()
+        rid = run["run_id"]
+        wait_for(
+            client, f"/api/v1/runs/{rid}", lambda r: r["status"] == "waiting_for_input"
+        )
+    store = Store(tmp_path)
+    assert (
+        next(s for s in store.snapshot(rid)["stages"] if s["id"] == "train")["status"]
+        == "waiting_for_input"
+    )
+    assert not any(e["type"] == "failed" for e in store.events(rid, 0))
+    with TestClient(create_app(tmp_path)) as client:
+        wait_for(
+            client, f"/api/v1/runs/{rid}", lambda r: r["status"] == "waiting_for_input"
+        )
+        client.post(
+            f"/api/v1/projects/{pid}/requests/{req['id']}/answer",
+            json={"option_id": "continue"},
+        )
+        final = wait_for(
+            client,
+            f"/api/v1/runs/{rid}",
+            lambda r: r["status"] in {"failed", "succeeded"},
+            timeout=15,
+        )
+        assert final["status"] == "succeeded"
+        assert client.get(f"/api/v1/runs/{rid}/results").json()["artifacts"]
+
+
+def test_valid_mission_does_not_bypass_separate_configuration_decision(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        project = client.post(
+            "/api/v1/projects",
+            json={"name": "Configuration boundary", "brief": "Require explicit review"},
+        ).json()
+        pid = project["project_id"]
+        decision = client.post(
+            f"/api/v1/projects/{pid}/requests",
+            json={
+                "title": "Confirm external source permission",
+                "description": "This is a separate required decision.",
+                "stage_id": "ingest",
+                "kind": "configuration",
+                "required": True,
+                "options": [
+                    {
+                        "id": "approve",
+                        "label": "Approved",
+                        "description": "Source reviewed",
+                    }
+                ],
+            },
+        ).json()
+        req = next(r for r in decision["requests"] if r["kind"] == "configuration")
+        configured = client.post(f"/api/v1/projects/{pid}/configure", json=mission())
+        assert configured.status_code == 200
+        remaining = next(
+            r for r in configured.json()["requests"] if r["id"] == req["id"]
+        )
+        assert remaining["status"] == "pending"
+        blocked = client.post("/api/v1/runs", json={"project_id": pid})
+        assert blocked.status_code == 400
+        answered = client.post(
+            f"/api/v1/projects/{pid}/requests/{req['id']}/answer",
+            json={"option_id": "approve"},
+        )
+        assert answered.status_code == 200
+        assert (
+            next(r for r in answered.json()["requests"] if r["id"] == req["id"])[
+                "status"
+            ]
+            == "resolved"
+        )

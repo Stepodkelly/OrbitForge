@@ -24,4 +24,12 @@ Preset inputs are synthetic. Uploaded labels are unverified; their row batches a
 
 ## Start
 
-Follow the README, open `http://127.0.0.1:8000`, and select **Launch sample mission**. For a reusable factory demonstration, also run **Bring a dataset** using the downloadable sample CSV, with `outcome` as target.
+Follow the README, open `http://127.0.0.1:8000`, and select **Launch sample mission**. For a reusable factory demonstration, create a project and choose **Custom CSV**, using the downloadable sample CSV with `outcome` as target.
+
+## Two-page dashboard milestone
+
+The factory home now foregrounds six modules rather than application recipe cards. Projects have dedicated routes, multiple saved runs, inline workflow graphs and a coordinator panel. Opening a home module uses a keyboard-accessible detail drawer; project graphs include branching paths, joins and selectable nodes. Space/rocket/light cues derive from actual state. Failure is red, required waiting is amber, retry history stays visible, and reduced-motion mode disables moving lights.
+
+Coordinator decisions are persisted and immutable after resolution. Required source/dataset configuration blocks launch; required review checkpoints pause the actual worker at their matching stage and resume after a saved answer. Both real and fixture pipeline restart paths are tested. Optional checkpoints do not pause. Server integration cards reveal only credential presence, never key values; the UI does not collect or activate credentials.
+
+The current integrated checks pass **28 Python tests and six browser journeys**, covering two-page navigation, refresh, module graphs, custom CSV input, mobile layout, failures/retries, the one-click sample, and actual required checkpoint waiting/resume. Runtime agents are still rules-based and stages execute sequentially; the branching graph does not claim concurrent agent execution.

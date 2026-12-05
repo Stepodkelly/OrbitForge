@@ -30,3 +30,7 @@ CoordinatorPanel props: `{project:Project,onUpdated:(project:Project)=>void,onCo
 ## Backend checkpoint
 
 Project persistence, atomic run linkage/backfill, source decisions, validated configuration, immutable resolved answers, required stage waits/resume/restart recovery, and secret-presence-only integration status are implemented. The backend milestone passes 26 Python tests. The page/graph/decision UI is a separate integration milestone; this checkpoint alone does not claim the new dashboard is shipped.
+
+## UI integration checkpoint
+
+Both routes, module-card home, inline/modal branch-and-join graphs, project run selection, coordinator cards, dataset configuration, required checkpoint creation, live waiting/resume, failure/retry history, server-only credential-presence cards and reduced-motion/responsive layouts are implemented. The integrated milestone passes 28 Python tests and six browser journeys. The extra backend tests prevent an unrelated configuration decision being bypassed by saving a mission, and prevent graceful shutdown of a real paused pipeline from being recorded as a scientific failure. Current runtime remains sequential, and graph branches are labeled accordingly. Live agents and credential entry/provider activation remain deferred.
