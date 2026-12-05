@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable
 
@@ -52,6 +54,11 @@ def investigate(
     budget: int = 12,
     proposal_provider: Callable[[str, dict[str, Any]], list[dict[str, Any]]]
     | None = None,
+    node_prefix: str = "verify",
+    root_parent_id: str = "stage:verify",
+    robustness_threshold: float = 0.15,
+    focus_dropout_feature: str | None = None,
+    replay_checks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Inspect only caller-supplied development rows; never opens evaluation data.
 
@@ -97,9 +104,37 @@ def investigate(
     cards: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
     repairs: list[dict[str, Any]] = []
+    root_id = f"node:{node_prefix}"
+
+    def emit_node(
+        node_id: str,
+        status: str,
+        label: str,
+        parent_id: str,
+        kind: str,
+        depth: int,
+        detail: str,
+    ) -> None:
+        emit(
+            node_id,
+            status,
+            json.dumps(
+                {
+                    "node_id": node_id,
+                    "parent_id": parent_id,
+                    "label": label,
+                    "kind": kind,
+                    "depth": depth,
+                    "status": status,
+                    "detail": detail,
+                },
+                sort_keys=True,
+            ),
+        )
 
     def lead_run(lead: str) -> dict[str, Any]:
-        node_id = f"node:verify.{lead}"
+        node_id = f"{root_id}.{lead}"
+        node_label = f"{lead.title()} diagnostic"
 
         def finish(result: dict[str, Any]) -> dict[str, Any]:
             node_status = {
@@ -107,12 +142,24 @@ def investigate(
                 "fail": "failed",
                 "inconclusive": "skipped",
             }[result["card"]["status"]]
-            emit(node_id, node_status, result["card"]["detail"])
+            emit_node(
+                node_id,
+                node_status,
+                node_label,
+                root_parent_id,
+                "diagnostic",
+                0,
+                result["card"]["detail"],
+            )
             return result
 
-        emit(
+        emit_node(
             node_id,
             "running",
+            node_label,
+            root_parent_id,
+            "diagnostic",
+            0,
             f"Inspect {len(y)} development rows for {lead} blind spots",
         )
         try:
@@ -200,6 +247,11 @@ def investigate(
             for index, feature in enumerate(feature_names):
                 if index == 0:
                     continue
+                if (
+                    focus_dropout_feature is not None
+                    and feature != focus_dropout_feature
+                ):
+                    continue
                 perturbed = X.copy()
                 perturbed[:, index] = np.nan
                 probabilities = np.asarray(predict(perturbed), dtype=float).reshape(-1)
@@ -228,7 +280,7 @@ def investigate(
             else:
                 worst = max(feature_results, key=lambda item: (item[2], item[0]))
                 delta = worst[2] - base_brier
-                status = "fail" if delta > 0.15 else "pass"
+                status = "fail" if delta > robustness_threshold else "pass"
                 card = _card(
                     "robustness-optional-dropout",
                     "Worst optional feature dropout",
@@ -259,6 +311,8 @@ def investigate(
                         "base_brier": base_brier,
                         "features_checked": len(feature_results),
                         "anomaly": anomaly,
+                        "robustness_threshold": robustness_threshold,
+                        "focus_dropout_feature": focus_dropout_feature,
                     },
                 }
             )
@@ -294,7 +348,7 @@ def investigate(
     for lead in LEADS:
         result = lead_results[lead]
         cards.append(result["card"])
-        node_id = f"node:verify.{lead}"
+        node_id = f"{root_id}.{lead}"
         node_status = {
             "pass": "succeeded",
             "fail": "failed",
@@ -307,12 +361,19 @@ def investigate(
                 "status": node_status,
                 "detail": result["card"]["detail"],
                 "depth": 0,
+                "parent": root_parent_id,
             }
         )
-        edges.append({"source": "stage:verify", "target": node_id})
+        edges.append({"source": root_parent_id, "target": node_id})
         if result["anomaly"]:
             findings.append(
-                {"type": "measured_anomaly", "lead": lead, **result["anomaly"]}
+                {
+                    "type": "measured_anomaly",
+                    "lead": lead,
+                    "node_id": node_id,
+                    "card_id": result["card"]["id"],
+                    **result["anomaly"],
+                }
             )
 
     # An adaptive queue carries actual parent index masks and predictor
@@ -321,7 +382,7 @@ def investigate(
     all_indices = np.arange(len(y))
 
     def push(task: dict[str, Any]) -> None:
-        if task["depth"] <= MAX_DEPTH:
+        if replay_checks is None and task["depth"] <= MAX_DEPTH:
             queue.append(task)
 
     def push_quantiles(
@@ -381,7 +442,7 @@ def investigate(
         # next feature's tails instead of repeating the same whole-group check.
         push_quantiles(
             "spatial",
-            "node:verify.spatial",
+            f"{root_id}.spatial",
             group_indices,
             1,
             -1,
@@ -408,7 +469,7 @@ def investigate(
                     "feature": dropped_feature,
                     "group": group,
                     "parent_indices": indices,
-                    "parent_id": "node:verify.robustness",
+                    "parent_id": f"{root_id}.robustness",
                     "depth": 1,
                     "last_feature_index": -1,
                     "dropout_feature": dropped_feature,
@@ -435,7 +496,7 @@ def investigate(
                         "feature": dropped_feature,
                         "slice_feature": slice_feature,
                         "parent_indices": all_indices.copy(),
-                        "parent_id": "node:verify.robustness",
+                        "parent_id": f"{root_id}.robustness",
                         "depth": 1,
                         "last_feature_index": slice_index,
                         "dropout_feature": dropped_feature,
@@ -492,7 +553,7 @@ def investigate(
                             "operation": operation,
                             "feature": feature,
                             "parent_indices": all_indices.copy(),
-                            "parent_id": f"node:verify.{lead}",
+                            "parent_id": f"{root_id}.{lead}",
                             "depth": 1,
                             "last_feature_index": feature_index,
                             "dropout_feature": feature
@@ -517,7 +578,7 @@ def investigate(
                             "feature": None,
                             "group": str(item["group"]),
                             "parent_indices": idx,
-                            "parent_id": f"node:verify.{lead}",
+                            "parent_id": f"{root_id}.{lead}",
                             "depth": 1,
                             "last_feature_index": -1,
                             "dropout_feature": None,
@@ -574,11 +635,26 @@ def investigate(
         seen.add(key)
         parent_node_id = task["parent_id"]
         node_suffix = feature or f"group-{task.get('group', 'all')}"
-        parent_suffix = parent_node_id.rsplit(".", 1)[-1]
-        node_id = f"node:verify.{lead}.d{task['depth']}.{operation}.{node_suffix}.from-{parent_suffix}"
-        emit(
+        identity_payload = json.dumps(
+            {
+                "parent": parent_node_id,
+                "operation": operation,
+                "feature": feature,
+                "slice_feature": task.get("slice_feature"),
+                "group": task.get("group"),
+                "indices": parent_indices.tolist(),
+            },
+            sort_keys=True,
+        )
+        identity_hash = hashlib.sha256(identity_payload.encode()).hexdigest()[:10]
+        node_id = f"{root_id}.{lead}.d{task['depth']}.{operation}.{node_suffix}.{identity_hash}"
+        emit_node(
             node_id,
             "running",
+            f"{lead.title()} {operation.replace('_', ' ')}",
+            parent_node_id,
+            "test",
+            task["depth"],
             f"Run depth {task['depth']} {operation} diagnostic on {len(parent_indices)} parent rows",
         )
         status, value, detail = "inconclusive", None, "No measurement was available."
@@ -715,8 +791,7 @@ def investigate(
             detail = f"Measured Brier delta after hiding '{task['dropout_feature']}' within {operation.replace('dropout_', '')} of '{slice_feature}' (n={sample_count}); reference slice Brier={local_baseline if local_baseline is not None else 'unavailable'}."
 
         suffix = feature or f"group-{task.get('group', 'all')}"
-        parent_token = parent_node_id.rsplit(".", 1)[-1]
-        card_id = f"{lead}-{operation}-{suffix}-d{task['depth']}-from-{parent_token}"
+        card_id = f"{lead}-{operation}-{suffix}-d{task['depth']}-{identity_hash}"
         card = _card(
             card_id,
             f"{lead.title()} · {operation.replace('_', ' ')} · {suffix}",
@@ -728,6 +803,34 @@ def investigate(
             baseline,
             detail,
         )
+        if (
+            status == "fail"
+            and lead == "robustness"
+            and operation
+            in {
+                "dropout",
+                "dropout_group",
+                "dropout_low_tail",
+                "dropout_high_tail",
+                "low_tail",
+                "high_tail",
+            }
+        ):
+            dropped = task.get("dropout_feature") or (
+                feature if operation.startswith("dropout") else None
+            )
+            if dropped in feature_names:
+                card["replay_spec"] = {
+                    "source_card_id": card_id,
+                    "source_node_id": node_id,
+                    "operation": operation,
+                    "feature": dropped,
+                    "row_indices": [int(i) for i in measured_indices],
+                    "metric_mode": "absolute_vs_overall"
+                    if operation == "dropout"
+                    else "local_delta",
+                    "failure_threshold": 0.15 if operation == "dropout" else 0.10,
+                }
         cards.append(card)
         node_status = {
             "pass": "succeeded",
@@ -745,7 +848,15 @@ def investigate(
             }
         )
         edges.append({"source": parent_node_id, "target": node_id})
-        emit(node_id, node_status, detail)
+        emit_node(
+            node_id,
+            node_status,
+            card["name"],
+            parent_node_id,
+            "test",
+            task["depth"],
+            detail,
+        )
         if task["origin"] == "provider":
             findings.append(
                 {
@@ -769,7 +880,7 @@ def investigate(
                 }
             )
             last_index = task["last_feature_index"]
-            if operation == "group_slice" or operation in ("low_tail", "high_tail"):
+            if operation in ("group_slice", "low_tail", "high_tail"):
                 push_quantiles(
                     lead,
                     node_id,
@@ -785,8 +896,7 @@ def investigate(
                 "dropout_low_tail",
                 "dropout_high_tail",
             ):
-                next_index = last_index + 1
-                if next_index < len(feature_names):
+                if last_index + 1 < len(feature_names):
                     push_quantiles(
                         lead,
                         node_id,
@@ -797,14 +907,13 @@ def investigate(
                         task["dropout_feature"],
                     )
                 elif operation == "dropout":
-                    # If the dropped feature is last, still inspect group deltas.
                     for group in sorted(np.unique(groups), key=lambda v: str(v)):
                         idx = np.flatnonzero(groups == group)
                         delta, _ = dropout_delta(task["dropout_feature"], idx)
                         if delta is not None and delta > 0:
                             push(
                                 {
-                                    "lead": lead,
+                                    "lead": "robustness",
                                     "operation": "dropout_group",
                                     "feature": task["dropout_feature"],
                                     "group": str(group),
@@ -828,6 +937,109 @@ def investigate(
                 }
             )
 
+    # A repair replay reuses the exact development index masks and thresholds
+    # that produced failed dropout subgroup findings. It never reselects slices.
+    if replay_checks is not None:
+        replay_parent = f"{root_id}.robustness"
+        for index, check in enumerate(replay_checks, start=1):
+            source_card_id = str(check.get("source_card_id", f"finding-{index}"))
+            feature = check.get("feature")
+            source_indices = np.asarray(check.get("row_indices", []), dtype=int)
+            valid_indices = source_indices[
+                (source_indices >= 0) & (source_indices < len(y))
+            ]
+            node_id = f"{root_id}.robustness.replay-{index}"
+            card_id = f"retest-{source_card_id}"
+            emit_node(
+                node_id,
+                "running",
+                f"Replay {source_card_id}",
+                replay_parent,
+                "retest",
+                2,
+                f"Replay the exact {len(valid_indices)} development rows from {source_card_id}.",
+            )
+            value = None
+            sample_count = len(valid_indices)
+            status = "inconclusive"
+            detail = (
+                "Finding replay unavailable: feature or retained row mask was invalid."
+            )
+            metric = "dropout_brier_delta"
+            if feature in feature_names and sample_count >= MIN_SLICE:
+                dropped = X[valid_indices].copy()
+                dropped[:, feature_names.index(feature)] = np.nan
+                replay_probs = np.asarray(predict(dropped), dtype=float).reshape(-1)
+                if (
+                    replay_probs.shape == (sample_count,)
+                    and np.isfinite(replay_probs).all()
+                    and np.all((replay_probs >= 0) & (replay_probs <= 1))
+                ):
+                    dropped_brier = float(
+                        brier_score_loss(y[valid_indices], replay_probs)
+                    )
+                    if check.get("metric_mode") == "absolute_vs_overall":
+                        value = dropped_brier - base_brier
+                        metric = "brier_delta_vs_development_overall"
+                    else:
+                        local_base = float(
+                            brier_score_loss(
+                                y[valid_indices], base_probabilities[valid_indices]
+                            )
+                        )
+                        value = dropped_brier - local_base
+                    threshold = float(check.get("failure_threshold", 0.10))
+                    status = "fail" if value > threshold else "pass"
+                    detail = (
+                        f"Measured replay delta={value:+.5f} on the identical {sample_count}-row mask; "
+                        f"failure threshold={threshold:.5f}; source finding={source_card_id}."
+                    )
+            card = _card(
+                card_id,
+                f"Retest exact dropout slice · {source_card_id}",
+                "robustness",
+                status,
+                sample_count,
+                metric,
+                value,
+                0.0,
+                detail,
+            )
+            card["replay_of"] = source_card_id
+            card["replay_source_node_id"] = check.get("source_node_id")
+            card["replay_scope"] = check.get("scope", "exact_slice")
+            cards.append(card)
+            node_status = {
+                "pass": "succeeded",
+                "fail": "failed",
+                "inconclusive": "skipped",
+            }[status]
+            nodes.append(
+                {
+                    "id": node_id,
+                    "label": card["name"],
+                    "status": node_status,
+                    "detail": detail,
+                    "depth": 2,
+                    "parent": replay_parent,
+                }
+            )
+            edges.append({"source": replay_parent, "target": node_id})
+            emit_node(
+                node_id, node_status, card["name"], replay_parent, "retest", 2, detail
+            )
+            if status == "fail":
+                findings.append(
+                    {
+                        "type": "retest_failure",
+                        "lead": "robustness",
+                        "card_id": card_id,
+                        "replay_of": source_card_id,
+                        "node_id": node_id,
+                        "value": value,
+                        "metric": metric,
+                    }
+                )
     if queue and len(cards) >= budget:
         findings.append(
             {
@@ -842,7 +1054,8 @@ def investigate(
     # Stable sorting makes graph/artifact output reproducible despite worker completion order.
     cards.sort(key=lambda item: (LEADS.index(item["lead"]), item["id"]))
     nodes.sort(key=lambda item: item["id"])
-    edges.sort(key=lambda item: (item["source"], item["target"]))
+    edges = sorted({(edge["source"], edge["target"]) for edge in edges})
+    edges = [{"source": source, "target": target} for source, target in edges]
     findings.sort(
         key=lambda item: (
             str(item.get("lead", "")),

@@ -188,3 +188,97 @@ def test_inconclusive_required_diagnostics_cannot_pass_release(tmp_path, monkeyp
         gate["status"] == "inconclusive"
         and result["release"]["decision"] == "benchmark_withheld"
     )
+
+
+def test_controlled_sensor_dropout_records_real_finding_repair_and_retest(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "orbitforge.benchmark.prepare_flood_benchmark", lambda *a: fixture_bundle()
+    )
+    events = []
+    result = run_pipeline(
+        {
+            "recipe_id": "flood-benchmark",
+            "seed": 12,
+            "sample_count": 400,
+            "model_ids": ["frequency-baseline", "logistic-challenger"],
+            "stress": "sensor_dropout",
+        },
+        tmp_path,
+        lambda *event: events.append(event),
+    )
+    loop = json.loads((tmp_path / "repair-loop.json").read_text())
+    assert loop["finding"]["type"] == "measured_anomaly"
+    assert loop["finding"]["kind"] == "feature_dropout"
+    assert loop["finding"]["delta"] > 0
+    assert loop["repair"]["status"] == "succeeded"
+    assert loop["retest"]["test_cards"]
+    assert loop["accepted"]
+    assert loop["evaluation_used_for_repair_or_acceptance"] is False
+    assert all(
+        not check_id.startswith("retest-") for check_id in loop["resolved_check_ids"]
+    )
+    assert set(loop["resolved_check_ids"]) <= {
+        "robustness-optional-dropout",
+        *[
+            card["replay_of"]
+            for card in loop["retest"]["test_cards"]
+            if card.get("replay_of")
+        ],
+    }
+    retest = next(
+        c
+        for c in loop["retest"]["test_cards"]
+        if c.get("replay_scope") == "targeted_finding"
+    )
+    assert retest["status"] == "pass"
+    assert any(event[0] == "node:repair.sensor-dropout-vh_db" for event in events)
+    assert any(event[0] == "node:retest.1.robustness" for event in events)
+    graph_ids = {node["id"] for node in result["runtime_graph"]["nodes"]}
+    assert "node:release.decision" in graph_ids
+    assert "node:repair.sensor-dropout-vh_db" in graph_ids
+    assert json.loads((tmp_path / "training-design.json").read_text())[
+        "baseline_forced"
+    ]
+
+
+def test_repair_spatial_retest_failure_remains_release_blocking(tmp_path, monkeypatch):
+    from orbitforge.blindspots import investigate as real_investigate
+
+    monkeypatch.setattr(
+        "orbitforge.benchmark.prepare_flood_benchmark", lambda *a: fixture_bundle()
+    )
+
+    def spatial_failure_on_retest(*args, **kwargs):
+        result = real_investigate(*args, **kwargs)
+        if kwargs.get("node_prefix") == "retest.1":
+            card = next(c for c in result["test_cards"] if c["lead"] == "spatial")
+            card["status"] = "fail"
+            card["detail"] = (
+                "Injected regression fixture: repaired candidate spatial slice failure."
+            )
+        return result
+
+    monkeypatch.setattr("orbitforge.blindspots.investigate", spatial_failure_on_retest)
+    result = run_pipeline(
+        {
+            "recipe_id": "flood-benchmark",
+            "seed": 12,
+            "sample_count": 400,
+            "model_ids": ["frequency-baseline", "logistic-challenger"],
+            "stress": "sensor_dropout",
+        },
+        tmp_path,
+        lambda *event: None,
+    )
+    assert result["repair_loop"]["accepted"]
+    diagnostic_gate = next(
+        g
+        for g in result["release"]["gates"]
+        if g["name"] == "development_diagnostic_failures"
+    )
+    assert diagnostic_gate["status"] == "fail"
+    assert any(
+        "spatial" in c["id"] and c["status"] == "fail" for c in result["test_cards"]
+    )

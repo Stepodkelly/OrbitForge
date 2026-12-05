@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
@@ -32,6 +33,28 @@ def _json_bytes(payload: Any) -> bytes:
     return (
         json.dumps(payload, sort_keys=True, indent=2, allow_nan=False) + "\n"
     ).encode()
+
+
+def _emit_node(
+    emit: Callable[[str, str, str], None],
+    node_id: str,
+    status: str,
+    label: str,
+    parent_id: str,
+    kind: str,
+    detail: Any,
+    depth: int = 0,
+) -> None:
+    message = {
+        "node_id": node_id,
+        "parent_id": parent_id,
+        "label": label,
+        "kind": kind,
+        "depth": depth,
+        "status": status,
+        "detail": detail,
+    }
+    emit(node_id, status, json.dumps(message, sort_keys=True))
 
 
 def _brier(y: np.ndarray, probabilities: np.ndarray) -> float:
@@ -367,16 +390,18 @@ def train_candidates(
 
     def run_one(model_id: str) -> dict[str, Any]:
         node_id = f"node:train.{model_id}"
-        emit(
+        _emit_node(
+            emit,
             node_id,
             "running",
-            json.dumps(
-                {
-                    "model_id": model_id,
-                    "train_rows": len(train_idx),
-                    "development_rows": len(dev_idx),
-                }
-            ),
+            model_id.replace("-", " ").title(),
+            "stage:train",
+            "candidate-training",
+            {
+                "model_id": model_id,
+                "train_rows": len(train_idx),
+                "development_rows": len(dev_idx),
+            },
         )
         repairs: list[dict[str, Any]] = []
         artifact_override = None
@@ -400,16 +425,19 @@ def train_candidates(
                 if int(np.max(classifier.n_iter_)) >= max_iter:
                     retry_budget = min(1000, max_iter * 2)
                     repair_node = f"{node_id}.repair-1"
-                    emit(
+                    _emit_node(
+                        emit,
                         repair_node,
                         "running",
-                        json.dumps(
-                            {
-                                "action": "retry_with_capped_iteration_budget",
-                                "from": max_iter,
-                                "to": retry_budget,
-                            }
-                        ),
+                        "Retry logistic convergence",
+                        node_id,
+                        "repair-attempt",
+                        {
+                            "action": "retry_with_capped_iteration_budget",
+                            "from": max_iter,
+                            "to": retry_budget,
+                        },
+                        1,
                     )
                     classifier = LogisticRegression(
                         random_state=seed, max_iter=retry_budget
@@ -438,16 +466,26 @@ def train_candidates(
                         }
                     )
                     if not retry_valid:
-                        emit(
+                        _emit_node(
+                            emit,
                             repair_node,
                             "failed",
+                            "Retry logistic convergence",
+                            node_id,
+                            "repair-attempt",
                             "Retry did not converge or produced invalid development probabilities; candidate discarded.",
+                            1,
                         )
                         raise RuntimeError("bounded logistic repair failed validation")
-                    emit(
+                    _emit_node(
+                        emit,
                         repair_node,
                         "succeeded",
+                        "Retry logistic convergence",
+                        node_id,
+                        "repair-attempt",
                         "Retry converged and produced finite development probabilities.",
+                        1,
                     )
                 fitted = (imputer, scaler, classifier)
                 estimator_for_artifact = fitted
@@ -525,16 +563,19 @@ def train_candidates(
                     ):
                         retry_budget = min(1000, max(500, max_iter * 3))
                         repair_node = f"{node_id}.repair-1"
-                        emit(
+                        _emit_node(
+                            emit,
                             repair_node,
                             "running",
-                            json.dumps(
-                                {
-                                    "action": "retry_with_capped_iteration_budget",
-                                    "from": max_iter,
-                                    "to": retry_budget,
-                                }
-                            ),
+                            "Retry MLP convergence",
+                            node_id,
+                            "repair-attempt",
+                            {
+                                "action": "retry_with_capped_iteration_budget",
+                                "from": max_iter,
+                                "to": retry_budget,
+                            },
+                            1,
                         )
                         estimator[-1].set_params(max_iter=retry_budget)
                         estimator.fit(x_train, y[train_idx])
@@ -559,16 +600,26 @@ def train_candidates(
                             }
                         )
                         if not retry_valid:
-                            emit(
+                            _emit_node(
+                                emit,
                                 repair_node,
                                 "failed",
+                                "Retry MLP convergence",
+                                node_id,
+                                "repair-attempt",
                                 "Retry did not converge or produced invalid development probabilities; candidate discarded.",
+                                1,
                             )
                             raise RuntimeError("bounded MLP repair failed validation")
-                        emit(
+                        _emit_node(
+                            emit,
                             repair_node,
                             "succeeded",
+                            "Retry MLP convergence",
+                            node_id,
+                            "repair-attempt",
                             "Retry converged and produced finite development probabilities.",
+                            1,
                         )
                     fitted = estimator
 
@@ -627,7 +678,15 @@ def train_candidates(
                 and config.get("neural_backend", "sklearn") == "sklearn"
             ):
                 detail["actual_epochs"] = int(fitted[-1].n_iter_)
-            emit(node_id, "succeeded", json.dumps(detail))
+            _emit_node(
+                emit,
+                node_id,
+                "succeeded",
+                model_id.replace("-", " ").title(),
+                "stage:train",
+                "candidate-training",
+                detail,
+            )
             return {
                 "id": model_id,
                 "fitted": fitted,
@@ -646,7 +705,15 @@ def train_candidates(
                 "reason": f"{type(exc).__name__}: {exc}",
             }
             repairs.append(failure)
-            emit(node_id, "failed", json.dumps(failure, sort_keys=True))
+            _emit_node(
+                emit,
+                node_id,
+                "failed",
+                model_id.replace("-", " ").title(),
+                "stage:train",
+                "candidate-training",
+                failure,
+            )
             return {
                 "id": model_id,
                 "status": "failed",
@@ -762,3 +829,210 @@ def train_candidates(
         "repairs": all_repairs,
         "device": device,
     }
+
+
+def retrain_without_feature(
+    X: np.ndarray,
+    y: np.ndarray,
+    splits: np.ndarray,
+    feature_names: list[str],
+    seed: int,
+    output_dir: Path,
+    emit: Callable[[str, str, str], None],
+    feature: str,
+    parent_node_id: str,
+    max_iterations: int = 600,
+) -> dict[str, Any]:
+    """Fit a logistic repair with one optional feature unavailable.
+
+    This bounded intervention uses training rows only; development rows measure
+    it. The evaluation partition and labels are never read by this function.
+    """
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=int)
+    splits = np.asarray(splits)
+    feature_names = list(feature_names)
+    if (
+        X.ndim != 2
+        or len(X) != len(y)
+        or len(y) != len(splits)
+        or X.shape[1] != len(feature_names)
+    ):
+        raise ValueError("repair inputs must be aligned")
+    if feature not in feature_names or feature == feature_names[0]:
+        raise ValueError("only a named optional feature can be excluded by this repair")
+    feature_index = feature_names.index(feature)
+    train_idx = np.flatnonzero(splits == "train")
+    dev_idx = np.flatnonzero(splits == "development")
+    if len(train_idx) < 10 or len(dev_idx) < 8 or len(np.unique(y[train_idx])) < 2:
+        raise ValueError(
+            "insufficient training/development rows for a feature-exclusion repair"
+        )
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", feature).strip("-").lower() or "feature"
+    repair_id = f"repair-logistic-without-{slug}"
+    train_node_id = f"node:train.{repair_id}"
+    limit = max(50, min(int(max_iterations), 1000))
+
+    def node_event(
+        node_id: str, status: str, label: str, parent: str, kind: str, detail: str
+    ) -> None:
+        emit(
+            node_id,
+            status,
+            json.dumps(
+                {
+                    "node_id": node_id,
+                    "parent_id": parent,
+                    "label": label,
+                    "kind": kind,
+                    "depth": 1,
+                    "status": status,
+                    "detail": detail,
+                },
+                sort_keys=True,
+            ),
+        )
+
+    node_event(
+        train_node_id,
+        "running",
+        f"Retrain without {feature}",
+        parent_node_id,
+        "repair-training",
+        f"Mask optional feature '{feature}' in training rows; targets/splits remain fixed.",
+    )
+    try:
+        x_train = X[train_idx].copy()
+        x_train[:, feature_index] = np.nan
+        imputer = SimpleImputer(strategy="median", keep_empty_features=True).fit(
+            x_train
+        )
+        scaler = StandardScaler().fit(imputer.transform(x_train))
+        classifier = LogisticRegression(random_state=int(seed), max_iter=limit)
+        classifier.fit(scaler.transform(imputer.transform(x_train)), y[train_idx])
+        if int(np.max(classifier.n_iter_)) >= limit:
+            retry_limit = min(1000, max(500, limit * 2))
+            retry_node = f"{train_node_id}.retry-1"
+            node_event(
+                retry_node,
+                "running",
+                "Retry logistic convergence",
+                train_node_id,
+                "repair-attempt",
+                f"Increase capped iteration budget from {limit} to {retry_limit}.",
+            )
+            classifier = LogisticRegression(
+                random_state=int(seed), max_iter=retry_limit
+            )
+            classifier.fit(scaler.transform(imputer.transform(x_train)), y[train_idx])
+            dev_x = X[dev_idx].copy()
+            dev_x[:, feature_index] = np.nan
+            retry_probs = classifier.predict_proba(
+                scaler.transform(imputer.transform(dev_x))
+            )[:, 1]
+            valid = (
+                int(np.max(classifier.n_iter_)) < retry_limit
+                and np.isfinite(retry_probs).all()
+                and np.all((retry_probs >= 0) & (retry_probs <= 1))
+            )
+            if not valid:
+                node_event(
+                    retry_node,
+                    "failed",
+                    "Retry logistic convergence",
+                    train_node_id,
+                    "repair-attempt",
+                    "Capped retry failed convergence or probability validation.",
+                )
+                raise RuntimeError(
+                    "retrained repair candidate did not converge within its cap"
+                )
+            node_event(
+                retry_node,
+                "succeeded",
+                "Retry logistic convergence",
+                train_node_id,
+                "repair-attempt",
+                f"Validated convergence in {int(np.max(classifier.n_iter_))} iterations.",
+            )
+
+        def predict(values: np.ndarray) -> np.ndarray:
+            values = np.asarray(values, dtype=float).copy()
+            values[:, feature_index] = np.nan
+            return classifier.predict_proba(
+                scaler.transform(imputer.transform(values))
+            )[:, 1]
+
+        dev_probs = np.asarray(predict(X[dev_idx]), dtype=float)
+        if dev_probs.shape != (len(dev_idx),) or not np.isfinite(dev_probs).all():
+            raise ValueError(
+                "repaired candidate returned invalid development probabilities"
+            )
+        dev_brier = _brier(y[dev_idx], dev_probs)
+        artifact = _artifact_for(
+            "logistic-challenger",
+            (imputer, scaler, classifier),
+            feature_names,
+            int(seed),
+            len(train_idx),
+            len(dev_idx),
+            [],
+        )
+        artifact.update(
+            {
+                "id": repair_id,
+                "repair_excluded_feature": feature,
+                "repair_parent": parent_node_id,
+                "evaluation_row_ids": [],
+            }
+        )
+        filename = f"model-{repair_id}.json"
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / filename).write_bytes(_json_bytes(artifact))
+        node_event(
+            train_node_id,
+            "succeeded",
+            f"Retrain without {feature}",
+            parent_node_id,
+            "repair-training",
+            json.dumps(
+                {
+                    "development_brier": dev_brier,
+                    "training_rows": len(train_idx),
+                    "feature_excluded": feature,
+                    "artifact": filename,
+                },
+                sort_keys=True,
+            ),
+        )
+        return {
+            "id": repair_id,
+            "name": f"Logistic challenger without {feature}",
+            "predict": predict,
+            "development_brier": dev_brier,
+            "development_probabilities": dev_probs,
+            "artifact": filename,
+            "artifact_data": artifact,
+            "training_rows": len(train_idx),
+            "development_rows": len(dev_idx),
+            "feature_excluded": feature,
+            "status": "succeeded",
+            "node_id": train_node_id,
+        }
+    except Exception as exc:
+        node_event(
+            train_node_id,
+            "failed",
+            f"Retrain without {feature}",
+            parent_node_id,
+            "repair-training",
+            f"{type(exc).__name__}: {exc}",
+        )
+        return {
+            "id": repair_id,
+            "feature_excluded": feature,
+            "status": "failed",
+            "error": f"{type(exc).__name__}: {exc}",
+            "node_id": train_node_id,
+        }

@@ -16,9 +16,14 @@ from .pipeline import STAGES, _json_bytes, _sha, _safe_float
 def run_benchmark_pipeline(spec, output_dir, emit):
     from .benchmark import prepare_flood_benchmark
     from .geodata import export_prediction_rasters
-    from .workbench import train_candidates
+    from .workbench import train_candidates, retrain_without_feature, MODEL_ORDER
     from .blindspots import investigate
-    from .agents import configuration, investigation_provider, synthesize
+    from .agents import (
+        configuration,
+        investigation_provider,
+        synthesize,
+        design_training,
+    )
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -28,12 +33,28 @@ def run_benchmark_pipeline(spec, output_dir, emit):
     def event(stage, status, detail):
         if stage.startswith("node:"):
             identity = stage
+            metadata = {}
+            try:
+                parsed = json.loads(detail) if isinstance(detail, str) else detail
+                metadata = parsed if isinstance(parsed, dict) else {}
+            except (json.JSONDecodeError, TypeError):
+                metadata = {}
+            parent = metadata.get("parent_id")
+            if parent and not any(
+                edge["source"] == parent and edge["target"] == identity
+                for edge in edges
+            ):
+                edges.append({"source": parent, "target": identity})
             nodes[identity] = {
                 "id": identity,
-                "label": identity.split(".")[-1].replace("-", " "),
-                "parent": identity.split(".")[0],
+                "label": metadata.get(
+                    "label", identity.split(".")[-1].replace("-", " ")
+                ),
+                "parent": parent,
                 "status": status,
-                "detail": str(detail),
+                "detail": str(metadata.get("detail", detail)),
+                "kind": metadata.get("kind"),
+                "depth": metadata.get("depth"),
             }
         emit(stage, status, detail)
 
@@ -81,6 +102,10 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             "Retrospective benchmark: issue_time is recorded context, not an as-of observation/label availability filter. Source acquisition dates are recorded separately.",
             "Operational environmental deployment requires independent local validation and review.",
         ]
+        if spec.get("stress") == "sensor_dropout":
+            limitations.append(
+                "Controlled sensor-dropout challenge: the development-only dropout threshold is zero to expose any measured optional-feature dependence; no labels or held-out rows are modified."
+            )
         done(
             "ingest",
             f"Loaded {len(y)} real labelled pixels from {len(bundle['scenes'])} georeferenced scenes",
@@ -154,6 +179,103 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             "train",
             "Execute bounded concurrent candidates; choose winner on development Brier only",
         )
+        design_node = "node:train.design"
+        event(
+            design_node,
+            "running",
+            json.dumps(
+                {
+                    "node_id": design_node,
+                    "parent_id": "stage:train",
+                    "label": "Bounded training design",
+                    "kind": "training-design",
+                    "depth": 0,
+                    "status": "running",
+                    "detail": "Review the user-selected model budget before fitting.",
+                },
+                sort_keys=True,
+            ),
+        )
+
+        def design_event(stage, status, detail):
+            if stage.startswith("node:"):
+                metadata = {
+                    "node_id": stage,
+                    "parent_id": design_node,
+                    "label": stage.split(".")[-1].replace("-", " ").title(),
+                    "kind": "training-design-review",
+                    "depth": 1,
+                    "status": status,
+                    "detail": detail,
+                }
+                event(stage, status, json.dumps(metadata, sort_keys=True))
+            else:
+                event(stage, status, detail)
+
+        design = (
+            design_training(spec, design_event)
+            if spec.get("use_ai")
+            else {
+                "status": "disabled",
+                "selected_model_ids": None,
+                "hyperparameters": {},
+                "rationale": "AI training design was not enabled; registered model plan is unchanged.",
+                "provider": "none",
+                "proposals": [],
+            }
+        )
+        allowed_ids = spec.get("model_ids")
+        selected_ids = design.get("selected_model_ids")
+        if selected_ids is not None:
+            if allowed_ids is not None:
+                selected_ids = [model for model in selected_ids if model in allowed_ids]
+            if not selected_ids:
+                selected_ids = None
+        applied_ids = list(
+            selected_ids
+            if selected_ids is not None
+            else (allowed_ids if allowed_ids is not None else MODEL_ORDER)
+        )
+        if "frequency-baseline" not in applied_ids:
+            applied_ids.insert(0, "frequency-baseline")
+        design_config = dict(design.get("hyperparameters") or {})
+        epoch_cap = max(10, min(int(spec.get("neural_epochs", 80)), 200))
+        chosen_epochs = design_config.get("neural_epochs", epoch_cap)
+        if isinstance(chosen_epochs, bool) or not isinstance(chosen_epochs, int):
+            chosen_epochs = epoch_cap
+        design_config["neural_epochs"] = max(10, min(chosen_epochs, epoch_cap))
+        training_config = {
+            "model_ids": applied_ids,
+            "neural_epochs": design_config["neural_epochs"],
+            "device": spec.get("device", "auto"),
+            "neural_backend": spec.get("neural_backend", "sklearn"),
+            "degraded_candidate": spec.get("stress") == "degraded_candidate",
+        }
+        training_design = {
+            **design,
+            "applied_model_ids": training_config["model_ids"],
+            "baseline_forced": True,
+            "applied_hyperparameters": design_config,
+            "evaluation_used_for_design": False,
+        }
+        save("training-design.json", training_design)
+        event(
+            design_node,
+            "succeeded",
+            json.dumps(
+                {
+                    "node_id": design_node,
+                    "parent_id": "stage:train",
+                    "label": "Bounded training design",
+                    "kind": "training-design",
+                    "depth": 0,
+                    "status": "succeeded",
+                    "detail": f"{design.get('status')}; baseline retained; shortlist applied only within the selected budget.",
+                },
+                sort_keys=True,
+            ),
+        )
+
         trained = train_candidates(
             x,
             y,
@@ -162,22 +284,42 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             seed,
             out,
             event,
-            {
-                "model_ids": spec.get("model_ids"),
-                "neural_epochs": spec.get("neural_epochs", 80),
-                "device": spec.get("device", "auto"),
-                "neural_backend": spec.get("neural_backend", "sklearn"),
-                "degraded_candidate": spec.get("stress") == "degraded_candidate",
-            },
+            training_config,
         )
         models, winner = trained["models"], trained["winner_id"]
         predict = trained["predict"]
         event(
             "node:train.selection",
             "running",
-            "Join candidate outputs and freeze development-only selection",
+            json.dumps(
+                {
+                    "node_id": "node:train.selection",
+                    "parent_id": "stage:train",
+                    "label": "Select candidate",
+                    "kind": "model-selection",
+                    "depth": 0,
+                    "status": "running",
+                    "detail": "Join candidate outputs and freeze development-only selection",
+                },
+                sort_keys=True,
+            ),
         )
-        event("node:train.selection", "succeeded", f"Development-only winner: {winner}")
+        event(
+            "node:train.selection",
+            "succeeded",
+            json.dumps(
+                {
+                    "node_id": "node:train.selection",
+                    "parent_id": "stage:train",
+                    "label": "Select candidate",
+                    "kind": "model-selection",
+                    "depth": 0,
+                    "status": "succeeded",
+                    "detail": f"Development-only winner: {winner}",
+                },
+                sort_keys=True,
+            ),
+        )
         done(
             "train",
             f"Selected {winner} using development data; evaluation scores recorded once after selection",
@@ -194,6 +336,7 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             if ai_enabled and ai_config["configured"]
             else None
         )
+        challenge_dropout = spec.get("stress") == "sensor_dropout"
         diagnostics = investigate(
             x[dev],
             y[dev],
@@ -204,8 +347,9 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             event,
             budget=12,
             proposal_provider=provider,
+            robustness_threshold=0.0 if challenge_dropout else 0.15,
         )
-        cards = [
+        initial_cards = [
             {
                 "id": "event-isolation",
                 "name": "Independent benchmark events",
@@ -218,8 +362,201 @@ def run_benchmark_pipeline(spec, output_dir, emit):
                 "detail": "Event assignment fixed before model fitting; no pixel from an evaluation event enters training or selection.",
                 "reproduction_command": "uv run pytest tests/test_geodata.py",
             },
-            *diagnostics["test_cards"],
+            *[dict(card) for card in diagnostics["test_cards"]],
         ]
+        repair_loop = {
+            "status": "not_triggered",
+            "finding": None,
+            "repair": None,
+            "retest": None,
+            "accepted": False,
+            "decision_reason": "No measured optional-feature dropout failure required repair.",
+            "evaluation_used_for_repair_or_acceptance": False,
+        }
+        cards = list(initial_cards)
+        dropout_findings = [
+            item
+            for item in diagnostics.get("findings", [])
+            if item.get("type") == "measured_anomaly"
+            and item.get("kind") == "feature_dropout"
+            and item.get("feature") in names[1:]
+        ]
+        if dropout_findings:
+            finding = dropout_findings[0]
+            feature = finding["feature"]
+            finding_node = finding.get("node_id", "node:verify.robustness")
+            repair_node = f"node:repair.sensor-dropout-{feature}"
+            event(
+                repair_node,
+                "running",
+                json.dumps(
+                    {
+                        "node_id": repair_node,
+                        "parent_id": finding_node,
+                        "label": f"Repair dropout of {feature}",
+                        "kind": "repair",
+                        "depth": 1,
+                        "status": "running",
+                        "detail": f"Measured development dropout delta {finding.get('delta')}; fit a feature-excluded challenger on train rows only.",
+                    },
+                    sort_keys=True,
+                ),
+            )
+            repair = retrain_without_feature(
+                x, y, splits, names, seed, out, event, feature, repair_node
+            )
+            repair_loop.update(
+                {
+                    "status": "retrained"
+                    if repair.get("status") == "succeeded"
+                    else "repair_failed",
+                    "finding": finding,
+                    "repair": {
+                        k: v
+                        for k, v in repair.items()
+                        if k
+                        not in {"predict", "development_probabilities", "artifact_data"}
+                    },
+                }
+            )
+            if repair.get("status") == "succeeded":
+                replay_checks = [
+                    c["replay_spec"]
+                    for c in diagnostics.get("test_cards", [])
+                    if c.get("status") == "fail" and c.get("replay_spec")
+                ]
+                replay_checks.append(
+                    {
+                        "source_card_id": "robustness-optional-dropout",
+                        "source_node_id": "node:verify.robustness",
+                        "operation": "targeted_feature_dropout",
+                        "feature": feature,
+                        "row_indices": list(range(int(np.sum(dev)))),
+                        "metric_mode": "local_delta",
+                        "failure_threshold": 0.0 if challenge_dropout else 0.15,
+                        "scope": "targeted_finding",
+                    }
+                )
+                retest = investigate(
+                    x[dev],
+                    y[dev],
+                    repair["predict"],
+                    groups[dev],
+                    names,
+                    seed,
+                    event,
+                    budget=12,
+                    proposal_provider=None,
+                    node_prefix="retest.1",
+                    root_parent_id=repair["node_id"],
+                    robustness_threshold=0.0 if challenge_dropout else 0.15,
+                    replay_checks=replay_checks,
+                )
+                retest_cards = []
+                for card in retest["test_cards"]:
+                    tagged = {
+                        **card,
+                        "id": f"retest-1-{card['id']}",
+                        "name": f"Repair retest: {card['name']}",
+                        "repair_feature": feature,
+                    }
+                    retest_cards.append(tagged)
+                cards.extend(retest_cards)
+                dropout_retest = next(
+                    (
+                        c
+                        for c in retest_cards
+                        if c.get("replay_of") == "robustness-optional-dropout"
+                        and c.get("replay_scope") == "targeted_finding"
+                    ),
+                    None,
+                )
+                base_dev = next(
+                    (m.get("development_brier") for m in models if m["id"] == winner),
+                    None,
+                )
+                repair_dev = repair.get("development_brier")
+                # Frozen policy guard: the one bounded logistic repair must stay
+                # within +0.05 development Brier of the selected candidate.
+                max_delta = 0.05
+                within_guard = (
+                    base_dev is not None
+                    and repair_dev is not None
+                    and repair_dev <= base_dev + min(max_delta, 0.15)
+                )
+                accepted_repair = bool(
+                    dropout_retest
+                    and dropout_retest["status"] == "pass"
+                    and within_guard
+                )
+                repair_loop.update(
+                    {
+                        "status": "accepted" if accepted_repair else "rejected",
+                        "retest": {
+                            "test_cards": retest_cards,
+                            "findings": retest.get("findings", []),
+                        },
+                        "accepted": accepted_repair,
+                        "development_brier_guard": {
+                            "selected_candidate_brier": base_dev,
+                            "repair_brier": repair_dev,
+                            "maximum_delta": max_delta,
+                            "passed": within_guard,
+                        },
+                        "decision_reason": (
+                            "Focused dropout retest passed and development Brier stayed within the frozen +0.05 repair guard."
+                            if accepted_repair
+                            else "Repair was not adopted because the focused retest or development Brier guard did not pass."
+                        ),
+                    }
+                )
+                if accepted_repair:
+                    evaluation = splits == "evaluation"
+                    repaired_probabilities = np.asarray(
+                        repair["predict"](x[evaluation]), dtype=float
+                    )
+                    repaired_y = y[evaluation]
+                    repaired_brier = float(
+                        brier_score_loss(repaired_y, repaired_probabilities)
+                    )
+                    from sklearn.metrics import accuracy_score
+
+                    repaired_artifact = repair["artifact_data"]
+                    repaired_artifact["evaluation_row_ids"] = [
+                        str(v) for v in np.asarray(row_ids)[evaluation]
+                    ]
+                    save(repair["artifact"], repaired_artifact)
+                    selected_repair = {
+                        "id": repair["id"],
+                        "name": f"Logistic challenger without {feature}",
+                        "development_brier": repair_dev,
+                        "brier": repaired_brier,
+                        "accuracy": float(
+                            accuracy_score(repaired_y, repaired_probabilities >= 0.5)
+                        ),
+                        "n_evaluation": int(evaluation.sum()),
+                        "artifact": repair["artifact"],
+                        "repair_parent": repair_node,
+                    }
+                    models.append(selected_repair)
+                    winner, predict = repair["id"], repair["predict"]
+            event(
+                repair_node,
+                "succeeded" if repair_loop["accepted"] else "failed",
+                json.dumps(
+                    {
+                        "node_id": repair_node,
+                        "parent_id": finding_node,
+                        "label": f"Repair dropout of {feature}",
+                        "kind": "repair",
+                        "depth": 1,
+                        "status": "succeeded" if repair_loop["accepted"] else "failed",
+                        "detail": repair_loop["decision_reason"],
+                    },
+                    sort_keys=True,
+                ),
+            )
+        save("repair-loop.json", repair_loop)
         synthesis = (
             synthesize(cards, event)
             if provider
@@ -238,6 +575,22 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             list(bundle["source_manifest"].get("repairs", []))
             + list(trained.get("repairs", []))
             + list(diagnostics.get("repairs", []))
+            + (
+                [
+                    {
+                        "action": "bounded_retrain_and_retest",
+                        **{
+                            k: v
+                            for k, v in repair_loop.items()
+                            if k not in {"repair", "retest"}
+                        },
+                        "repair": repair_loop.get("repair"),
+                        "retest": repair_loop.get("retest"),
+                    }
+                ]
+                if repair_loop.get("status") != "not_triggered"
+                else []
+            )
         )
         save("repairs.json", repairs)
         raster_artifacts = export_prediction_rasters(bundle, predict, out)
@@ -249,6 +602,94 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             "release",
             "Apply reproducible benchmark gates; preserve separate operational gate",
         )
+        decision_node = "node:release.decision"
+        event(
+            decision_node,
+            "running",
+            json.dumps(
+                {
+                    "node_id": decision_node,
+                    "parent_id": "stage:release",
+                    "label": "Apply measured release gates",
+                    "kind": "release-decision",
+                    "depth": 0,
+                    "status": "running",
+                    "detail": "Evaluate frozen policy gates against the final selected candidate and recorded retests.",
+                },
+                sort_keys=True,
+            ),
+        )
+        gate_cards = list(initial_cards)
+        if repair_loop["accepted"]:
+            retest_cards = repair_loop["retest"]["test_cards"]
+            passed_replays = {
+                c.get("replay_of")
+                for c in retest_cards
+                if c.get("replay_of")
+                and c.get("replay_scope") == "exact_slice"
+                and c["status"] == "pass"
+            }
+            # Replace matching root findings and only exact adaptive checks that
+            # passed on the same retained rows. Failures/inconclusives remain.
+            root_checks = {"spatial-group-slice", "robustness-optional-dropout"}
+            retested_root_passes = {
+                c["id"].removeprefix("retest-1-")
+                for c in retest_cards
+                if c["status"] == "pass" and not c.get("replay_of")
+            }
+            gate_cards = [
+                c
+                for c in gate_cards
+                if not (
+                    c.get("id") in root_checks and c.get("id") in retested_root_passes
+                )
+                and not (c.get("id") in passed_replays)
+            ]
+            gate_cards.extend(
+                c for c in retest_cards if c.get("lead") in {"spatial", "robustness"}
+            )
+        else:
+            retest_cards = []
+            passed_replays = set()
+        original_failed_ids = {
+            card["id"] for card in initial_cards if card.get("status") == "fail"
+        }
+        resolved_original_ids = []
+        retest_passed_ids = []
+        if repair_loop["accepted"]:
+            for card in retest_cards:
+                if card.get("status") != "pass":
+                    continue
+                if card.get("replay_of"):
+                    retest_passed_ids.append(card["id"])
+                    if (
+                        card.get("replay_scope") == "exact_slice"
+                        and card["replay_of"] in original_failed_ids
+                    ):
+                        resolved_original_ids.append(card["replay_of"])
+                    elif (
+                        card.get("replay_scope") == "targeted_finding"
+                        and card["status"] == "pass"
+                    ):
+                        repair_loop.setdefault(
+                            "targeted_finding_resolved_ids", []
+                        ).append(card["replay_of"])
+                    continue
+                original_id = card["id"].removeprefix("retest-1-")
+                if original_id in original_failed_ids:
+                    resolved_original_ids.append(original_id)
+                retest_passed_ids.append(card["id"])
+        repair_loop["resolved_check_ids"] = sorted(set(resolved_original_ids))
+        repair_loop["retest_passed_check_ids"] = sorted(set(retest_passed_ids))
+        repair_loop["unresolved_failure_ids"] = [
+            c["id"] for c in gate_cards if c.get("status") == "fail"
+        ]
+        save("repair-loop.json", repair_loop)
+        for entry in repairs:
+            if entry.get("action") == "bounded_retrain_and_retest":
+                entry["resolved_check_ids"] = repair_loop["resolved_check_ids"]
+                entry["unresolved_failure_ids"] = repair_loop["unresolved_failure_ids"]
+        save("repairs.json", repairs)
         baseline = next(m for m in models if m["id"] == "frequency-baseline")
         selected = next(m for m in models if m["id"] == winner)
         evaluation = splits == "evaluation"
@@ -347,24 +788,21 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             {
                 "name": "development_diagnostic_failures",
                 "status": "pass"
-                if not any(c["status"] == "fail" for c in cards)
+                if not any(c["status"] == "fail" for c in gate_cards)
                 else "fail",
-                "detail": "Any measured diagnostic failure blocks benchmark promotion. Inconclusive diagnostics remain explicit limitations.",
+                "detail": "Measured failures on the final selected candidate block benchmark promotion. Initial findings remain in test-cards.json even when a bounded repair retest supersedes them.",
             },
             {
                 "name": "required_diagnostics_completed",
                 "status": "pass"
                 if all(
                     any(
-                        c["id"] == identity
+                        c["lead"] == lead
                         and c["status"] in {"pass", "fail"}
                         and c["sample_count"] >= 8
-                        for c in cards
+                        for c in gate_cards
                     )
-                    for identity in (
-                        "spatial-group-slice",
-                        "robustness-optional-dropout",
-                    )
+                    for lead in ("spatial", "robustness")
                 )
                 else "inconclusive",
                 "detail": "Spatial and robustness core checks must produce actual measurements. Errors or insufficient samples withhold benchmark promotion; unsupported temporal semantics remain explicitly outside this retrospective claim.",
@@ -393,6 +831,22 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             + _sha(_json_bytes({"dataset_id": dataset_id, "release": release}))[:20]
         )
         save("release.json", release)
+        event(
+            decision_node,
+            "succeeded" if accepted else "failed",
+            json.dumps(
+                {
+                    "node_id": decision_node,
+                    "parent_id": "stage:release",
+                    "label": "Apply measured release gates",
+                    "kind": "release-decision",
+                    "depth": 0,
+                    "status": "succeeded" if accepted else "failed",
+                    "detail": f"{decision}; {sum(g['status'] == 'pass' for g in gates)}/{len(gates)} gates passed.",
+                },
+                sort_keys=True,
+            ),
+        )
         cells, eval_pointer = [], 0
         for i in range(len(y)):
             probability = float(probabilities[eval_pointer]) if evaluation[i] else None
@@ -427,6 +881,7 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             "edges": trained.get("graph_edges", [])
             + train_joins
             + diagnostics.get("edges", [])
+            + edges
             + synthesis_joins,
             "execution_mode": "sequential_stage_dag_with_bounded_parallel_training_and_investigation",
         }
@@ -498,6 +953,8 @@ def run_benchmark_pipeline(spec, output_dir, emit):
             "runtime_graph": graph,
             "synthesis": synthesis,
             "repairs": repairs,
+            "training_design": training_design,
+            "repair_loop": repair_loop,
             "device": trained.get("device"),
             "summary": f"Real Sen1Floods11 radar benchmark: {len(y)} pixels, {len(models)} candidates; development winner {winner}; evaluation Brier {brier:.3f}. {decision}.",
         }

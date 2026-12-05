@@ -120,10 +120,6 @@ class MissionSpec(BaseModel):
 
     @model_validator(mode="after")
     def custom_fields(self):
-        if self.recipe_id == "flood-benchmark" and self.stress == "sensor_dropout":
-            raise ValueError(
-                "Sensor-dropout stress is fixture-only; benchmark diagnostics measure optional-feature dropout directly"
-            )
         if self.recipe_id != "flood-benchmark" and (
             self.model_ids
             or self.use_ai

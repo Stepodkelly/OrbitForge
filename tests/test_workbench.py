@@ -428,6 +428,10 @@ def test_dropout_failure_branches_into_group_and_parent_constrained_tail_checks(
         and ".high_tail." in node["id"]
     ]
     assert group_nodes and tail_nodes
+    assert len({node["id"] for node in group_nodes}) == len(group_nodes)
+    assert len({card["id"] for card in result["test_cards"]}) == len(
+        result["test_cards"]
+    )
     assert all(
         node["parent"] in {group["id"] for group in group_nodes} for node in tail_nodes
     )
@@ -438,6 +442,43 @@ def test_dropout_failure_branches_into_group_and_parent_constrained_tail_checks(
     ]
     assert child_cards
     measured = child_cards[0]
+
+    failed_replays = [
+        card["replay_spec"]
+        for card in result["test_cards"]
+        if card["status"] == "fail" and card.get("replay_spec")
+    ]
+    assert failed_replays
+    retested = investigate(
+        x,
+        y,
+        predict,
+        groups,
+        ["required", "sensor", "context"],
+        901,
+        lambda *_: None,
+        budget=12,
+        node_prefix="retest.1",
+        root_parent_id="node:train.repair-logistic-without-sensor",
+        focus_dropout_feature="sensor",
+        robustness_threshold=0.0,
+        replay_checks=failed_replays,
+    )
+    replay_cards = [card for card in retested["test_cards"] if card.get("replay_of")]
+    assert {card["replay_of"] for card in replay_cards} == {
+        item["source_card_id"] for item in failed_replays
+    }
+    assert all(
+        card["sample_count"]
+        == len(
+            next(
+                item["row_indices"]
+                for item in failed_replays
+                if item["source_card_id"] == card["replay_of"]
+            )
+        )
+        for card in replay_cards
+    )
     assert measured["sample_count"] >= 8
     assert np.isfinite(measured["value"])
 
