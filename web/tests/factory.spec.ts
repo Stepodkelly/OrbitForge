@@ -151,7 +151,7 @@ test("actual failed training is visible, retry is linked, corrected configuratio
   await page.getByRole("button", { name: "Retry as new run" }).click();
   const retried = await (await retryResponse).json();
   expect(retried.retry_of).toBe(run.run_id);
-  await expect(page.getByText(/Retry of/)).toBeVisible();
+  await expect(page.locator(".retry-line")).toContainText("Retry of");
   await expect(page.getByText("Run failed", { exact: true })).toBeVisible({
     timeout: 20000,
   });
@@ -169,4 +169,25 @@ test("actual failed training is visible, retry is linked, corrected configuratio
   await expect(
     page.getByRole("heading", { name: "Model & blind spots" }),
   ).toBeVisible({ timeout: 20000 });
+});
+
+test("homepage one-click sample is a real time-filtered factory run", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /Launch sample mission/ }).click();
+  await expect(
+    page.getByRole("heading", {
+      name: "Surface water · sample factory run",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Model & blind spots" }),
+  ).toBeVisible({ timeout: 20000 });
+  const temporal = page
+    .locator(".test-card")
+    .filter({ hasText: "Exclude observations after issue time" });
+  await expect(temporal).toContainText("pass");
+  await expect(temporal).toContainText("326 late fixture rows were excluded");
 });

@@ -9,7 +9,7 @@ The exported model includes preprocessing values and can be scored by a standard
 ## Verified locally
 
 - 20 Python tests passed: contracts/API behavior, actual pipeline integration, persisted state after restart, interrupted-run replay with old artifacts preserved, idempotency, failed-run retry, missingness, group isolation, stable observation timelines, release identity and independent model scoring.
-- Four Playwright browser journeys passed: mission launch/evidence/download/reload, generic CSV mission, mobile/invalid-date behavior, and real training failure → linked retry → corrected split configuration succeeds.
+- Five Playwright browser journeys passed: mission launch/evidence/download/reload, generic CSV mission, mobile/invalid-date behavior, real training failure → linked retry → corrected split configuration succeeds, and the homepage's one-click time-filtered sample.
 - HTTP smoke passed for both presets, degraded candidate and custom CSV; every exported artifact's downloaded bytes matched the recorded SHA-256.
 - An archived clean checkout installed from lockfiles, built the frontend, passed its 19 then-current Python tests and completed the same HTTP smoke in an isolated directory. The added timestamp/example endpoint check brought the final working-tree suite to 20.
 - UI screenshots were inspected. Browser progress reflects persisted events, with no theatrical delay or fabricated metrics.
