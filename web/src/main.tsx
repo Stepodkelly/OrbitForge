@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { FactoryHome } from "./FactoryHome";
+import { useModuleReplay } from "./ModuleReplay";
 import { ModuleDeck, ModuleDetail } from "./FactoryModules";
 import CoordinatorPanel from "./CoordinatorPanel";
 import GeographicEvidence from "./GeographicEvidence";
@@ -180,6 +181,9 @@ const initialTime = () => {
 };
 const runUrl = (id?: string, projectId?: string) => {
   const path = projectId ? "/projects/" + encodeURIComponent(projectId) : "/";
+  const current = new URL(window.location.href);
+  if (current.pathname === path && current.searchParams.get("run") === id)
+    return;
   window.history.replaceState(
     {},
     "",
@@ -211,6 +215,8 @@ function OrbitMark() {
 function recoveryDescription(record: Record<string, unknown>) {
   const action = String(record.action || record.type || "Recorded action");
   const subject = String(record.model_id || record.asset || "");
+  if (action === "bounded_retrain_and_retest")
+    return `${record.accepted ? "Accepted the retrained candidate." : "Kept the original candidate."} ${record.decision_reason || ""}`.trim();
   if (action === "branch_diagnostic")
     return "Expanded a measured diagnostic into a narrower slice; training data and model stayed unchanged.";
   if (action === "retry_with_capped_iteration_budget")
@@ -280,6 +286,7 @@ function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [previewId, setPreviewId] = useState("");
   const [previewResult, setPreviewResult] = useState<Result | null>(null);
+  const [previewSnapshot, setPreviewSnapshot] = useState<Run | null>(null);
   const [previewEvents, setPreviewEvents] = useState<Event[]>([]);
   const [selectedModule, setSelectedModule] = useState("planning");
   const [editing, setEditing] = useState(false);
@@ -356,88 +363,66 @@ function App() {
   const previewRun =
     preview?.runs.find((r) => r.run_id === preview.latest_run_id) ||
     preview?.runs[0];
+  const followed = project ? activeRun : previewRun;
+  const inProject = !!project;
   useEffect(() => {
-    setPreviewResult(null);
-    setPreviewEvents([]);
-    if (!previewRun) return;
+    const putEvents = inProject ? setEvents : setPreviewEvents;
+    const putResult = inProject ? setResult : setPreviewResult;
+    const putRun = inProject ? setActiveRun : setPreviewSnapshot;
+    putEvents([]);
+    putResult(null);
+    if (!followed) return;
+    const path = "/runs/" + encodeURIComponent(followed.run_id);
     let alive = true;
-    Promise.all([
-      previewRun.result_available
-        ? request<Result>("/runs/" + previewRun.run_id + "/results")
-        : Promise.resolve(null),
-      request<{ events: Event[] }>("/runs/" + previewRun.run_id + "/events"),
-    ])
-      .then(([result, ev]) => {
-        if (alive) {
-          setPreviewResult(result);
-          setPreviewEvents(ev.events);
-        }
-      })
-      .catch((e) => {
-        if (alive) setError(e.message);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [
-    previewRun?.run_id,
-    previewRun?.result_available,
-    previewRun?.last_event_seq,
-  ]);
-  useEffect(() => {
-    if (!activeRun) return;
-    let alive = true;
+    let after = 0;
     let timer: number | undefined;
-    runUrl(activeRun.run_id, activeRun.project_id || project?.project_id);
+    if (inProject)
+      runUrl(followed.run_id, followed.project_id || project?.project_id);
     const refresh = async () => {
       try {
-        const [snapshot, ev] = await Promise.all([
-          request<Run>(`/runs/${encodeURIComponent(activeRun.run_id)}`),
-          request<{ events: Event[] }>(
-            `/runs/${encodeURIComponent(activeRun.run_id)}/events?after=0`,
-          ),
-        ]);
+        const snapshot = await request<Run>(path);
+        const batch =
+          snapshot.last_event_seq > after
+            ? (
+                await request<{ events: Event[] }>(
+                  path + "/events?after=" + after,
+                )
+              ).events
+            : [];
         if (!alive) return;
-        setActiveRun(snapshot);
-        setEvents((old) => {
-          const seen = new Set(old.map((x) => x.seq));
-          return [...old, ...ev.events.filter((x) => !seen.has(x.seq))].sort(
-            (a, b) => a.seq - b.seq,
-          );
-        });
+        if (batch.length) {
+          after = batch[batch.length - 1].seq;
+          putEvents((old) => old.concat(batch));
+        }
+        putRun(snapshot);
         if (snapshot.result_available) {
-          try {
-            setResult(
-              await request<Result>(
-                `/runs/${encodeURIComponent(activeRun.run_id)}/results`,
-              ),
-            );
-          } catch (e) {
-            setError(`Result fetch failed: ${(e as Error).message}`);
-          }
+          const output = await request<Result>(path + "/results");
+          if (!alive) return;
+          putResult(output);
         }
         if (["succeeded", "failed"].includes(snapshot.status)) {
-          if (timer) window.clearInterval(timer);
-          request<{ runs: Run[] }>("/runs")
-            .then((x) => {
-              if (alive) {
-                setRuns(x.runs);
-                void refreshProjects();
-              }
-            })
-            .catch(() => {});
+          if (inProject)
+            request<{ runs: Run[] }>("/runs")
+              .then((x) => {
+                if (alive) {
+                  setRuns(x.runs);
+                  void refreshProjects();
+                }
+              })
+              .catch(() => {});
+          return;
         }
       } catch (e) {
         if (alive) setError(`Run refresh failed: ${(e as Error).message}`);
       }
+      if (alive) timer = window.setTimeout(refresh, 350);
     };
-    timer = window.setInterval(refresh, 1000);
     void refresh();
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [activeRun?.run_id]);
+  }, [followed?.run_id, inProject]);
 
   const spec: Spec = useMemo(
     () => ({
@@ -751,6 +736,23 @@ function App() {
           runId || undefined,
           false,
         );
+        const module = url.searchParams.get("module");
+        if (
+          module &&
+          [
+            "planning",
+            "evidence",
+            "datasets",
+            "training",
+            "testing",
+            "release",
+          ].includes(module)
+        ) {
+          setSelectedModule(module);
+          requestAnimationFrame(() =>
+            document.getElementById("project-workflow")?.scrollIntoView(),
+          );
+        }
       } else if (runId) {
         const r = await request<Run>("/runs/" + encodeURIComponent(runId));
         if (r.project_id)
@@ -859,7 +861,6 @@ function App() {
               setSelected(e.target.value as typeof selected);
               if (e.target.value === "flood-benchmark") {
                 setSampleCount(1200);
-                if (stress === "sensor_dropout") setStress("none");
               }
             }}
           >
@@ -885,14 +886,19 @@ function App() {
             onChange={(e) => setStress(e.target.value as Spec["stress"])}
           >
             <option value="none">None</option>
-            <option
-              value="sensor_dropout"
-              disabled={selected === "flood-benchmark"}
-            >
-              Sensor dropout (fixture)
+            <option value="sensor_dropout">
+              {selected === "flood-benchmark"
+                ? "Controlled radar dropout · test and repair"
+                : "Sensor dropout (fixture)"}
             </option>
             <option value="degraded_candidate">Degraded candidate</option>
           </select>
+          {selected === "flood-benchmark" && stress === "sensor_dropout" && (
+            <small>
+              On development data, any increase in Brier loss after hiding an
+              optional radar feature triggers a repair investigation.
+            </small>
+          )}
         </label>
         <label className="field wide">
           Mission brief
@@ -942,11 +948,6 @@ function App() {
                   setSelected(proposal.recipe_id);
                   setModelIds(proposal.model_ids);
                   setSampleCount(1200);
-                  if (
-                    proposal.recipe_id === "flood-benchmark" &&
-                    stress === "sensor_dropout"
-                  )
-                    setStress("none");
                 }}
               >
                 Apply recipe to draft
@@ -988,9 +989,8 @@ function App() {
             <p>
               Downloads a bounded set of real radar / hand-label GeoTIFF pairs.
               Events stay disjoint between training, development and final
-              evaluation. Trains five candidates concurrently, including a
-              neural network. Selects on development; checks and release use
-              measured evidence.
+              evaluation. Choose up to five candidates, including a neural
+              network. Development scores determine which candidate advances.
             </p>
             <div className="column-selects">
               <label className="field">
@@ -1039,10 +1039,10 @@ function App() {
               synthesis
             </label>
             <small>
-              Server OPENAI_API_KEY required for live AI. At most 4 calls per
-              run; credentials never enter this browser. The numerical pipeline
-              works without AI. A requested unavailable device fails that
-              candidate explicitly.
+              Up to six worker calls and two coordinator calls per benchmark
+              run. Shisa workers propose training and diagnostic choices. The
+              OpenAI lead reviews them. Model connections are configured on the
+              server.
             </small>
           </div>
         )}
@@ -1305,9 +1305,11 @@ function App() {
           {activeRun.spec.recipe_id.replaceAll("-", " ").toUpperCase()}
         </span>
         <span className="synthetic-label">
-          {activeRun.mode === "user_dataset"
-            ? "User supplied dataset · provenance unverified"
-            : "SYNTHETIC ENGINEERING FIXTURE"}
+          {activeRun.mode === "public_benchmark"
+            ? "Sen1Floods11 · public radar and hand labels"
+            : activeRun.mode === "user_dataset"
+              ? "Uploaded dataset · see label review"
+              : "SYNTHETIC ENGINEERING FIXTURE"}
         </span>
       </div>
       <div className="mobile-tabs" role="tablist">
@@ -1726,6 +1728,7 @@ function App() {
     </main>
   ) : null;
   const workflowRun = projectWorkflow(project, activeRun);
+  const playback = useModuleReplay(selectedModule, workflowRun, events);
   const requiredPending =
     project?.requests.filter((r) => r.status === "pending" && r.required) || [];
   return (
@@ -1913,16 +1916,19 @@ function App() {
               </span>
             </div>
             <ModuleDeck
-              run={workflowRun}
+              run={playback.run}
+              events={playback.events}
               selected={selectedModule}
               onSelect={selectModule}
             />
             <div className="project-module-detail">
               <ModuleDetail
                 moduleId={selectedModule}
-                run={workflowRun}
-                result={result}
-                events={events}
+                run={playback.run}
+                result={playback.replaying ? null : result}
+                events={playback.events}
+                timeline={playback.controls}
+                requests={project.requests}
               />
             </div>
           </section>
@@ -1958,6 +1964,11 @@ function App() {
           runCount={runs.length}
           projects={projects}
           preview={preview}
+          snapshot={
+            previewSnapshot?.run_id === previewRun?.run_id
+              ? previewSnapshot
+              : null
+          }
           result={previewResult}
           events={previewEvents}
           onPreview={setPreviewId}

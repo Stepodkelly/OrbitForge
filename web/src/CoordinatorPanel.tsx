@@ -15,9 +15,26 @@ type Integration = {
   required: boolean;
   description: string;
 };
-type IntegrationsResponse = { integrations: Integration[] };
+type IntegrationsResponse = {
+  integrations: Integration[];
+  ai?: {
+    small_model: string;
+    synthesis_model: string;
+    cheap_provider: string | null;
+  };
+  hosting?: { space_detected: boolean };
+};
 
 const API = "/api/v1";
+const checkpointStages: Record<string, string> = {
+  spec: "Planning",
+  ingest: "Evidence collection",
+  align: "Feature alignment",
+  dataset: "Dataset freeze",
+  train: "Training",
+  verify: "Testing",
+  release: "Release",
+};
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(API + path, {
@@ -210,12 +227,14 @@ export default function CoordinatorPanel({
   onUpdated,
   onConfigure,
 }: Props) {
-  const [integrations, setIntegrations] = useState<Integration[]>([]);
+  const [connections, setConnections] = useState<IntegrationsResponse>({
+    integrations: [],
+  });
+  const { integrations, ai, hosting } = connections;
   const [integrationError, setIntegrationError] = useState("");
   const [checkpointOpen, setCheckpointOpen] = useState(false);
-  const [checkpointStage, setCheckpointStage] = useState<"train" | "release">(
-    "train",
-  );
+  const [checkpointStage, setCheckpointStage] = useState("train");
+  const [reviewFocus, setReviewFocus] = useState("");
   const [checkpointRequired, setCheckpointRequired] = useState(false);
   const [checkpointBusy, setCheckpointBusy] = useState(false);
   const [checkpointError, setCheckpointError] = useState("");
@@ -224,7 +243,7 @@ export default function CoordinatorPanel({
     let active = true;
     api<IntegrationsResponse>("/integrations")
       .then((body) => {
-        if (active) setIntegrations(body.integrations ?? []);
+        if (active) setConnections(body);
       })
       .catch((cause) => {
         if (active)
@@ -243,16 +262,19 @@ export default function CoordinatorPanel({
     event.preventDefault();
     setCheckpointBusy(true);
     setCheckpointError("");
+    const stageName = checkpointStages[checkpointStage].toLowerCase();
     try {
       const updated = await api<Project>(
         `/projects/${encodeURIComponent(project.project_id)}/requests`,
         {
           method: "POST",
           body: JSON.stringify({
-            title: `${checkpointRequired ? "Required" : "Optional"} ${checkpointStage === "train" ? "training" : "release"} checkpoint`,
+            title:
+              reviewFocus.trim() ||
+              `${checkpointRequired ? "Required" : "Optional"} ${stageName} checkpoint`,
             description: checkpointRequired
-              ? `Applies to the next run that reaches ${checkpointStage === "train" ? "training" : "release"}. The worker pauses at this stage until you save an answer; either answer resumes the run.`
-              : `Applies to the next run that reaches ${checkpointStage === "train" ? "training" : "release"}. This optional checkpoint records a preference and never pauses the run.`,
+              ? `The next run that reaches ${stageName} pauses until you save your answer. Record your reasoning in the note.`
+              : `Record a preference for ${stageName}. Work can continue while this review is open.`,
             stage_id: checkpointStage,
             required: checkpointRequired,
             kind: "review",
@@ -295,6 +317,7 @@ export default function CoordinatorPanel({
       );
       onUpdated(updated);
       setCheckpointOpen(false);
+      setReviewFocus("");
     } catch (cause) {
       setCheckpointError(
         cause instanceof Error
@@ -319,8 +342,8 @@ export default function CoordinatorPanel({
           <p className="coordinator-eyebrow">PROJECT COORDINATOR</p>
           <h2 id="coordinator-title">Decisions &amp; connections</h2>
           <p className="coordinator-intro">
-            A rules-driven coordinator keeps choices and checkpoints with this
-            project. No live AI calls are made.
+            Review project choices here. Open a module to see the decisions its
+            workers made and the evidence they used.
           </p>
         </div>
         <button
@@ -336,22 +359,29 @@ export default function CoordinatorPanel({
         <form className="coordinator-checkpoint" onSubmit={createCheckpoint}>
           <div className="checkpoint-intro">
             <strong>Create a stage checkpoint</strong>
-            <p>
-              It applies to the next run that reaches the selected stage. The
-              runtime is sequential.
-            </p>
+            <p>The checkpoint applies when a run reaches the selected stage.</p>
           </div>
           <label>
             Dependent stage
             <select
               value={checkpointStage}
-              onChange={(event) =>
-                setCheckpointStage(event.target.value as "train" | "release")
-              }
+              onChange={(event) => setCheckpointStage(event.target.value)}
             >
-              <option value="train">Training</option>
-              <option value="release">Release</option>
+              {Object.entries(checkpointStages).map(([id, title]) => (
+                <option key={id} value={id}>
+                  {title}
+                </option>
+              ))}
             </select>
+          </label>
+          <label>
+            Review question (optional)
+            <input
+              value={reviewFocus}
+              onChange={(e) => setReviewFocus(e.target.value)}
+              maxLength={120}
+              placeholder="What should the reviewer decide?"
+            />
           </label>
           <label className="checkpoint-required">
             <input
@@ -428,11 +458,17 @@ export default function CoordinatorPanel({
         >
           <div className="coordinator-section-title">
             <span id="integrations-title">Integrations</span>
-            <small>status only</small>
+            <small>
+              {hosting
+                ? hosting.space_detected
+                  ? "Hugging Face Space"
+                  : "Local server"
+                : "Server status"}
+            </small>
           </div>
           <p className="coordinator-subcopy">
-            Live adapters are not active in this build. Credentials stay on the
-            server; this panel never asks for keys.
+            These statuses show what this server has configured. Each run
+            records which providers answered.
           </p>
           {integrationError ? (
             <p className="coordinator-error" role="status">
@@ -442,9 +478,21 @@ export default function CoordinatorPanel({
             <ul className="integration-list">
               {integrations.map((integration) => (
                 <li key={integration.id}>
-                  <span className="integration-dot idle" aria-hidden="true" />
+                  <span
+                    className={`integration-dot ${["available", "configured"].includes(integration.status) ? "ready" : "idle"}`}
+                    aria-hidden="true"
+                  />
                   <div>
                     <strong>{integration.name}</strong>
+                    {ai && (
+                      <small className="integration-model">
+                        {integration.id === "openai"
+                          ? ai.synthesis_model
+                          : integration.id === ai.cheap_provider
+                            ? ai.small_model
+                            : ""}
+                      </small>
+                    )}
                     <small>{integration.description}</small>
                   </div>
                   <span className="integration-status">

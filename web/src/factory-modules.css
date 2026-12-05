@@ -383,6 +383,12 @@
   font: 8px var(--mono, ui-monospace, monospace);
   letter-spacing: 0.6px;
 }
+.fm-current-label.waiting {
+  color: #ffd18a;
+}
+.fm-current-label.failed {
+  color: #ff929b;
+}
 .fm-module.running {
   border-color: #5799a6;
   box-shadow:
@@ -397,6 +403,36 @@
 .fm-module.running .fm-module-number i {
   background: var(--fm-cyan);
   box-shadow: 0 0 7px var(--fm-cyan);
+}
+.fm-module.active-node {
+  border-color: #5799a6;
+  box-shadow:
+    inset 0 0 20px #72e5f210,
+    0 0 16px #72e5f21d;
+}
+.fm-module.active-node .fm-node-orbit {
+  color: var(--fm-cyan);
+  border-color: #72e5f276;
+  box-shadow: 0 0 15px #72e5f21b;
+}
+.fm-module.active-node .fm-current-label {
+  color: #a7edf4;
+}
+.fm-module.waiting {
+  border-color: #806843;
+  box-shadow:
+    inset 0 0 18px #ffd18a12,
+    0 0 13px #ffd18a12;
+}
+.fm-module.waiting .fm-node-orbit,
+.fm-module.waiting .fm-module-number i {
+  border-color: #ffd18a88;
+  color: #ffd18a;
+  box-shadow: 0 0 12px #ffd18a20;
+}
+.fm-module.failed .fm-module-number i {
+  background: var(--fm-coral);
+  box-shadow: 0 0 9px #ff929b88;
 }
 .fm-module.failed {
   border-color: #92535b;
@@ -1553,6 +1589,205 @@
 .fm-planet-node.running .fm-planet {
   animation: planet-pulse 1.5s ease-in-out infinite alternate;
 }
+.fm-planet-node.entering {
+  animation: planet-arrive 0.32s cubic-bezier(0.2, 0.72, 0.3, 1) both;
+}
+.fm-orbit-edge.entering {
+  animation: edge-arrive 0.32s ease-out both;
+}
+.fm-orbit-edge.active {
+  stroke: #72e5f2;
+  stroke-dasharray: 5 5;
+  opacity: 0.95;
+  filter: drop-shadow(0 0 4px #72e5f285);
+  animation: edge-flow 1.2s linear infinite;
+}
+.fm-orbit-edge.active.entering {
+  animation:
+    edge-arrive 0.32s ease-out,
+    edge-flow 1.2s 0.32s linear infinite;
+}
+.fm-orbit-edge.failed {
+  stroke: #ff929b;
+  stroke-dasharray: 3 4;
+  opacity: 0.95;
+}
+.fm-orbit-edge.waiting {
+  stroke: #ffd18a;
+  stroke-dasharray: 3 5;
+  opacity: 0.9;
+}
+.fm-decision-note {
+  margin: 0 0 14px;
+  padding: 13px 15px;
+  border: 1px solid #34465e;
+  border-left: 2px solid #72e5f2;
+  border-radius: 8px;
+  background: linear-gradient(115deg, #142438b0, #101827b0);
+}
+.fm-decision-note .fm-eyebrow {
+  color: #85cfd8;
+}
+.fm-decision-note p {
+  margin: 6px 0 0;
+  color: #dbe6f5;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.fm-decision-note.failed {
+  border-left-color: #ff929b;
+}
+.fm-decision-note.waiting {
+  border-left-color: #ffd18a;
+}
+.fm-design-record,
+.fm-repair-record {
+  border: 1px solid #34465c;
+  border-radius: 8px;
+  padding: 12px;
+  background: #111c2ba8;
+}
+.fm-design-record > b,
+.fm-repair-record > b {
+  display: block;
+  margin: 7px 0;
+  color: #e7edf8;
+  font-size: 11px;
+}
+.fm-design-record p,
+.fm-repair-record p {
+  margin: 6px 0;
+  color: #b8c7d9;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.fm-design-outcome {
+  color: #9ee9dc !important;
+}
+.fm-design-outcome.recommendations_only {
+  color: #ffd18a !important;
+}
+.fm-design-models {
+  color: #d8d2ff !important;
+  font: 10px var(--mono, ui-monospace, monospace) !important;
+}
+.fm-design-proposals {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid #2c3b50;
+  color: #a9b9cd;
+  font-size: 10px;
+}
+.fm-design-proposals summary {
+  cursor: pointer;
+  color: #9edfe4;
+}
+.fm-design-proposals p {
+  margin: 8px 0 0;
+}
+.fm-event-trail {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+.fm-event-trail .fm-event {
+  padding: 7px;
+  border: 1px solid #29384d;
+  border-radius: 6px;
+  background: #0c1523;
+}
+.fm-event-trail .fm-event b,
+.fm-event-trail .fm-event small {
+  display: block;
+}
+.fm-event-trail .fm-event b {
+  color: #dce7f5;
+  font-size: 10px;
+}
+.fm-event-trail .fm-event small {
+  margin-top: 3px;
+  color: #93a6bd;
+  font-size: 9px;
+  line-height: 1.45;
+}
+.fm-repair-record.accepted {
+  border-left: 2px solid #91e2b4;
+}
+.fm-repair-record.rejected {
+  border-left: 2px solid #ff929b;
+}
+.fm-repair-outcome {
+  color: #91e2b4 !important;
+}
+.fm-repair-record.rejected .fm-repair-outcome {
+  color: #ffafb5 !important;
+}
+.fm-repair-evidence {
+  margin: 8px 0;
+  padding: 8px;
+  border-left: 2px solid #5b6b82;
+  background: #0b1420;
+}
+.fm-repair-evidence.initial {
+  border-left-color: #ff929b;
+}
+.fm-repair-evidence.retest {
+  border-left-color: #91e2b4;
+}
+.fm-repair-evidence strong {
+  color: #dbe5f2;
+  font-size: 10px;
+}
+.fm-repair-evidence p {
+  margin: 5px 0 0;
+}
+.fm-repair-evidence p + p {
+  padding-top: 5px;
+  border-top: 1px solid #27364b;
+}
+.fm-repair-evidence p b {
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.fm-repair-reason {
+  color: #d5e1ef !important;
+}
+.fm-project-decisions {
+  border: 1px solid #334259;
+  border-radius: 8px;
+  padding: 11px;
+  background: #111b29a8;
+}
+.fm-project-decision {
+  padding: 9px 0;
+  border-top: 1px solid #29364a;
+}
+.fm-project-decision > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 7px;
+  align-items: baseline;
+}
+.fm-project-decision b {
+  color: #dce6f4;
+  font-size: 11px;
+}
+.fm-project-decision p {
+  margin: 6px 0 0;
+  color: #9fafc3;
+  font-size: 10px;
+  line-height: 1.45;
+}
+.fm-project-decision .fm-request-answer {
+  color: #bfe7d0;
+}
+.fm-request-state {
+  color: #ffd18a;
+  font: 9px var(--mono, ui-monospace, monospace);
+}
+.fm-request-state.resolved {
+  color: #91e2b4;
+}
 .fm-planet-node.failed {
   border-color: #92535b;
   background: #28171eee;
@@ -1642,6 +1877,31 @@
       inset -3px -4px 7px #02050b;
   }
 }
+@keyframes edge-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+@keyframes planet-arrive {
+  from {
+    opacity: 0;
+    scale: 0.86;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+@keyframes edge-arrive {
+  from {
+    opacity: 0;
+    stroke-dasharray: 1 18;
+  }
+  to {
+    opacity: 0.9;
+    stroke-dasharray: 4 5;
+  }
+}
 @media (max-width: 550px) {
   .fm-orbit-graph {
     height: min(var(--orbit-height, 380px), 620px);
@@ -1673,6 +1933,15 @@
     box-shadow:
       0 0 12px #72e5f244,
       inset -3px -4px 7px #02050b;
+  }
+  .fm-orbit-edge.active {
+    animation: none;
+    stroke-dasharray: 4 4;
+  }
+  .fm-planet-node.entering,
+  .fm-orbit-edge.entering,
+  .fm-orbit-edge.active.entering {
+    animation: none;
   }
 }
 .fm-event span b,

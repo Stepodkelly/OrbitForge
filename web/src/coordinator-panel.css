@@ -511,7 +511,8 @@
   gap: 5px;
   min-width: 150px;
 }
-.coordinator-checkpoint select {
+.coordinator-checkpoint select,
+.coordinator-checkpoint input:not([type="checkbox"]) {
   background: #0a111e;
   border: 1px solid #34445a;
   border-radius: 7px;

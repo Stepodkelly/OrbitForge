@@ -200,7 +200,9 @@ test("custom CSV source request stays open until valid configuration", async ({
     .selectOption("outcome");
   await launch(page);
   await finished(page);
-  await expect(page.getByText(/User supplied dataset/i).first()).toBeVisible();
+  await expect(
+    page.getByText("Uploaded dataset · see label review"),
+  ).toBeVisible();
   await expect(page.locator(".coordinator-card.is-pending")).toHaveCount(0);
 });
 test("mobile home and project forms fit; invalid date remains safe", async ({

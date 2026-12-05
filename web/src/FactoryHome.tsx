@@ -1,5 +1,9 @@
 import { useState } from "react";
-import { projectWorkflow, type Project } from "./project-contract";
+import {
+  projectWorkflow,
+  type Project,
+  type RunRecord,
+} from "./project-contract";
 import {
   ModuleDeck,
   ModuleDetail,
@@ -7,10 +11,13 @@ import {
   type EventLike,
 } from "./FactoryModules";
 import "./dashboard.css";
+import { useModuleReplay } from "./ModuleReplay";
+import ModuleNavigation from "./ModuleNavigation";
 
 type Props = {
   projects: Project[];
   preview: Project | null;
+  snapshot: RunRecord | null;
   result: ResultLike | null;
   events: EventLike[];
   onPreview: (id: string) => void;
@@ -25,6 +32,7 @@ type Props = {
 export function FactoryHome({
   projects,
   preview,
+  snapshot,
   result,
   events,
   onPreview,
@@ -42,9 +50,18 @@ export function FactoryHome({
     preview?.runs.find((r) => r.run_id === preview.latest_run_id) ||
     preview?.runs[0] ||
     null;
-  const run = projectWorkflow(preview, latestRun);
+  const run = projectWorkflow(preview, snapshot || latestRun);
+  const playback = useModuleReplay(moduleId, run, events);
   const builtProjects = projects.filter((p) =>
     p.runs.some((r) => r.result_available),
+  );
+  const benchmark = builtProjects.find((p) =>
+    p.runs.some(
+      (r) =>
+        r.run_id === p.latest_run_id &&
+        r.spec?.recipe_id === "flood-benchmark" &&
+        r.result_available,
+    ),
   );
   const progress = run ? run.completed_stages / run.total_stages : 0;
   return (
@@ -68,12 +85,23 @@ export function FactoryHome({
             <a className="button primary" href="#new-project">
               New project <span>↗</span>
             </a>
+            {benchmark && (
+              <button
+                className="button secondary"
+                onClick={() => {
+                  onPreview(benchmark.project_id);
+                  setModuleId("testing");
+                }}
+              >
+                Inspect benchmark testing ↗
+              </button>
+            )}
             <button
               className="button secondary"
               disabled={busy || !online}
               onClick={onSample}
             >
-              Launch sample mission ↗
+              Launch sample mission · synthetic
             </button>
           </div>
           <div className="factory-trust">
@@ -181,9 +209,10 @@ export function FactoryHome({
             <span className="eyebrow">INSIDE THE FACTORY</span>
             <h2>Six modules. One connected journey.</h2>
           </div>
-          <label className="project-preview-picker">
-            Following project
+          <div className="project-preview-picker">
+            <label htmlFor="factory-following-project">Following project</label>
             <select
+              id="factory-following-project"
               aria-label="Following project"
               value={preview?.project_id || ""}
               onChange={(e) => onPreview(e.target.value)}
@@ -195,10 +224,20 @@ export function FactoryHome({
                 </option>
               ))}
             </select>
-          </label>
+            {preview && (
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => onOpen(preview)}
+              >
+                Open workspace ↗
+              </button>
+            )}
+          </div>
         </div>
         <ModuleDeck
-          run={run}
+          run={playback.run}
+          events={playback.events}
           selected={moduleId || undefined}
           onSelect={setModuleId}
         />
@@ -206,9 +245,21 @@ export function FactoryHome({
           <div id="factory-module-detail">
             <ModuleDetail
               moduleId={moduleId}
-              run={run}
-              result={result}
-              events={events}
+              run={playback.run}
+              result={playback.replaying ? null : result}
+              events={playback.events}
+              timeline={
+                <>
+                  <ModuleNavigation
+                    run={playback.run}
+                    events={playback.events}
+                    selected={moduleId}
+                    onSelect={setModuleId}
+                  />
+                  {playback.controls}
+                </>
+              }
+              requests={preview?.requests}
               onClose={() => setModuleId(null)}
             />
             {preview && (

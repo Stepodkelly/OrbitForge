@@ -19,7 +19,7 @@ uv run python serve.py
 
 Open **http://127.0.0.1:8000**. One API process supervises one worker thread. SQLite and artifacts persist under ignored `data/runtime/`. Use one API worker only. For frontend development, keep the Python server running and use `npm --prefix web run dev`; Vite proxies `/api` to port 8000.
 
-No keys are needed for numerical execution or public benchmark downloads. For optional live planning, three parallel investigation models and larger coordinator synthesis, configure `OPENAI_API_KEY` in the **server process environment before starting it**. The UI never collects keys. See [SETUP_CHECKLIST.md](docs/SETUP_CHECKLIST.md).
+No keys are needed for numerical execution or public benchmark downloads. Optional live AI uses Shisa for cheap parallel planning/design proposals and OpenAI for senior training selection and evidence synthesis. Configure `SHISA_API_KEY` and `OPENAI_API_KEY` in the server environment before starting it. Shisa alone can produce recommendations, but without OpenAI no senior training selection is accepted and the reviewed candidate list stays unchanged. The UI never collects keys. See [SETUP_CHECKLIST.md](docs/SETUP_CHECKLIST.md).
 
 For optional PyTorch training on CPU, Apple MPS or NVIDIA CUDA:
 
@@ -31,17 +31,17 @@ The default neural MLP uses CPU sklearn. PyTorch is opt-in; select its backend a
 
 ## Judge journey
 
-1. Open a module card on Factory home to inspect its graph, or choose **Launch sample mission** for a one-click end-to-end run.
+1. On Factory home, choose **Inspect benchmark testing** when a completed radar benchmark is available. **Replay module** steps through the actual recorded events, with pause and seek controls. The six module lights follow the run as branches split, a repair goes back to training, and the model returns to testing. **Launch sample mission** runs the synthetic engineering example.
 2. Create a project and choose **Public flood benchmark** for real evidence. Use 1,200 samples and seed 42 for the documented bounded protocol. The source adapter downloads 12 predetermined radar/hand-label chip pairs across seven disjoint flood events, capped at 64 MiB. Source objects remain in the ignored local cache.
 3. Configure the mission, click **Review mission plan**, then **Launch persisted run**.
 4. Open Planning, Evidence, Datasets, Training, Testing or Release. Benchmark candidate fits and diagnostic leads execute concurrently within three-thread pools; top-level stages remain ordered. Connected planetary graphs derive overlap and states from persisted node events. The star/nebula backdrop is decorative and has a pause control.
 5. Inspect development-selected candidates, identical final evaluation rows, adaptive diagnostic cards, real geographic sample points, probability raster previews, GeoTIFF/GeoJSON downloads and release gates. Change runs to inspect prior failures/retries. Refresh preserves the project/run route.
 6. To exercise human input, use **Add checkpoint**, choose Training, and check **Pause the dependent stage until I answer** before launching. Training really waits; choosing Continue and saving the answer resumes it. A checkpoint added after its stage has passed applies to the next run reaching that stage.
-7. Use **Configure next run** and choose **Degraded candidate** to exercise a measured failed gate. For generic data, choose Custom CSV and use the downloadable example, with `outcome` as target and `signal`/`temperature` as features.
+7. For the repair demonstration, use **Configure next run**, choose **Public flood benchmark**, enable the live investigation team, and select **Controlled radar dropout · test and repair**. The strict challenge triggers a repair investigation if masking an optional radar feature increases development loss. The Testing workspace records the failure, retrain, retests and decision. For generic data, choose Custom CSV and use the downloadable example, with `outcome` as target and `signal`/`temperature` as features.
 
 Stages advance as real computation completes, with no artificial delay. Model degradation is an explicit stress experiment, distinct from a crashed job. Failed jobs retain errors/events; retries create linked new runs.
 
-Required source/dataset requests must be resolved before launch. Required reviews pause at their stage; optional checkpoints record preferences without pausing. Answers persist and cannot be silently changed after resolution. **Ask AI coordinator** converts a brief into a reviewable registered recipe/model proposal; unsupported requirements become information requests. Local recipe rules are explicitly labelled. AI never generates executable Python, invents metrics or overrides release gates. Per-run live investigation is optional and bounded to three small-model proposals plus one larger synthesis with validated evidence-card citations.
+Required source/dataset requests must be resolved before launch. Required reviews pause at their stage; optional checkpoints record preferences without pausing. Answers persist and cannot be silently changed after resolution. **Ask AI coordinator** converts a brief into a reviewable registered recipe/model proposal; unsupported requirements become information requests. Local recipe rules are explicitly labelled. AI never generates executable Python, invents metrics or overrides release gates. Optional AI work is capped at six cheap calls and two senior calls per run: three parallel training-design recommendations plus up to three investigation proposals, then one senior shortlist decision and one evidence synthesis. A live planning request is one additional explicit call. Every accepted selection stays within the user's model and epoch budget; the deterministic trainer keeps the baseline and determines the winner from development data.
 
 ## Verify
 
@@ -77,7 +77,7 @@ python3 scripts/score.py path/to/model-logistic.json path/to/features.json
 - Five bounded concurrent benchmark candidates: frequency, logistic, random forest, gradient boosting and neural MLP; development-only selection, then matching final evaluation rows.
 - Public hand-labelled radar ingestion, checksummed source cache, real CRS/grid validation, geographic pixel centers, full sensor-valid probability GeoTIFFs, PNG previews and GeoJSON footprints.
 - Three concurrent diagnostic leads, anomaly-triggered bounded child checks and validated optional model-proposed slices; metrics are computed in code.
-- Optional structured live brief planning and three-small-model / larger-coordinator investigation, with explicit missing-provider and citation-validation failures.
+- Optional Shisa planning and parallel training design, OpenAI senior shortlist selection and evidence synthesis; provider status is presence-only and limits are enforced per run.
 - Deterministic group partitioning and explicit feature validity.
 - Fixture-time exclusion and downloadable evidence timelines.
 - Checksummed artifacts, persisted stages/events, failures and linked retries.
@@ -94,7 +94,7 @@ The two **replay fixtures** remain synthetic; Custom CSV remains a generic binar
 
 The real benchmark is radar **water classification**, including permanent water; it does not infer flood cause, road safety or future flood risk. It is a small subset, not a full leaderboard replication. Class/event coverage, baseline improvement and diagnostic gates decide `benchmark_pass` or `benchmark_withheld`. Operational promotion remains separately `insufficient_evidence` until independent operational validation exists. Repeated public evaluation is not a privately sealed benchmark service. Dataset redistribution terms require upstream review; this repository publishes code and source references, not source rasters.
 
-Planning compiles registered capabilities; arbitrary pipeline invention and arbitrary failure repair are outside the implemented boundary. Temporal diagnostics are inconclusive when appropriate time semantics are unavailable. Live API wiring has mock-based contract tests; a funded server key and a successful live run are required to claim live-model validation. No credential has been supplied by the build process.
+Planning compiles registered capabilities. Automatic retraining addresses measured optional-feature dropout. Temporal diagnostics remain inconclusive when observation and label availability times are unavailable. A local radar run exercised both live providers, including senior training selection and cited synthesis. Provider availability and individual proposal quality may vary between runs.
 
 Progress uses durable polling. Interrupted runs replay from the beginning; stage caching and distributed leases are not implemented. The Dockerfile is a deployment starting point, not evidence of a tested public deployment. Use the default loopback binding for this local demo.
 

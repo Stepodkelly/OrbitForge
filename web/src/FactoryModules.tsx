@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./factory-modules.css";
 
 export type FactoryModuleId =
@@ -29,11 +29,43 @@ export type RuntimeNode = {
   id: string;
   label: string;
   parent?: string | null;
+  kind?: string;
+  depth?: number;
   status?: string;
   detail?: string;
 };
 export type RuntimeEdge = { source: string; target: string };
 export type ResultLike = {
+  training_design?: {
+    status?: string;
+    selected_model_ids?: string[] | null;
+    applied_model_ids?: string[] | null;
+    hyperparameters?: Record<string, unknown>;
+    rationale?: string;
+    provider?: string;
+    proposals?: {
+      model_id?: string;
+      model_ids?: string[];
+      rationale?: string;
+      reason?: string;
+      neural_epochs?: number;
+    }[];
+    baseline_forced?: boolean;
+    evaluation_used_for_design?: boolean;
+  };
+  repair_loop?: {
+    status?: string;
+    finding?: Record<string, unknown> | null;
+    repair?: Record<string, unknown> | null;
+    retest?: {
+      test_cards?: ResultLike["test_cards"];
+      findings?: Record<string, unknown>[];
+    } | null;
+    accepted?: boolean;
+    development_brier_guard?: Record<string, unknown> | null;
+    decision_reason?: string;
+    evaluation_used_for_repair_or_acceptance?: boolean;
+  };
   runtime_graph?: {
     nodes: RuntimeNode[];
     edges: RuntimeEdge[];
@@ -93,6 +125,19 @@ export type EventLike = {
   type?: string;
   message?: string;
   payload?: Record<string, unknown>;
+  parent_id?: string | null;
+  parent_ids?: string[];
+};
+export type CoordinatorRequest = {
+  id: string;
+  title: string;
+  description?: string;
+  kind: string;
+  required: boolean;
+  stage_id: string;
+  status: "pending" | "resolved" | string;
+  options?: { id: string; label: string; description?: string }[];
+  answer?: { option_id?: string; note?: string } | null;
 };
 type Module = {
   id: FactoryModuleId;
@@ -270,6 +315,16 @@ function branchOutputState(
 
 function moduleForNodeId(id: string): FactoryModuleId | null {
   const value = id.toLowerCase();
+  const namespace = value.match(/^(?:node|stage):([a-z0-9_-]+)/)?.[1];
+  if (namespace === "train") return "training";
+  if (["verify", "retest", "repair", "test"].includes(namespace || ""))
+    return "testing";
+  if (["ingest", "align", "evidence"].includes(namespace || ""))
+    return "evidence";
+  if (["dataset", "datasets", "split"].includes(namespace || ""))
+    return "datasets";
+  if (["release", "gate"].includes(namespace || "")) return "release";
+  if (["spec", "planning", "plan"].includes(namespace || "")) return "planning";
   if (value.includes("train")) return "training";
   if (
     value.includes("verify") ||
@@ -303,15 +358,211 @@ function nodeEventState(type = "") {
   if (event.includes("skip")) return "skipped";
   return null;
 }
+function nodeEventMetadata(event: EventLike): Record<string, unknown> {
+  const message = event.message?.trim();
+  if (message?.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(message);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        return parsed as Record<string, unknown>;
+    } catch {
+      // Older worker events are plain-text details.
+    }
+  }
+  return {};
+}
+function nodeEventDetail(event: EventLike) {
+  const metadata = nodeEventMetadata(event);
+  if (typeof metadata.detail === "string" && metadata.detail.trim()) {
+    const raw = metadata.detail.trim();
+    if (raw.startsWith("{")) {
+      try {
+        const nested = JSON.parse(raw) as Record<string, unknown>;
+        const facts = [
+          typeof nested.feature_excluded === "string"
+            ? `excluded ${nested.feature_excluded}`
+            : null,
+          typeof nested.development_brier === "number"
+            ? `development Brier ${nested.development_brier.toFixed(3)}`
+            : null,
+          typeof nested.training_rows === "number"
+            ? `${nested.training_rows} training rows`
+            : null,
+          typeof nested.artifact === "string"
+            ? `artifact ${nested.artifact}`
+            : null,
+        ].filter((value): value is string => !!value);
+        if (facts.length) return facts.join(" · ");
+      } catch {
+        // Some pipeline details are plain text rather than a nested record.
+      }
+    }
+    return raw;
+  }
+  const kind =
+    typeof metadata.kind === "string"
+      ? metadata.kind.replaceAll("_", " ")
+      : "Runtime node";
+  const depth =
+    typeof metadata.depth === "number" ? ` · depth ${metadata.depth}` : "";
+  return `${kind}${depth} · ${event.type || "recorded"}`;
+}
+function nodeLabelFromId(id: string) {
+  const body = id.replace(/^node:(?:verify|train|ingest|retest|repair)\./, "");
+  const withoutParent = body.replace(/\.from-.+$/, "");
+  const parts = withoutParent.split(".").filter((part) => !/^d\d+$/.test(part));
+  const lead = parts.shift();
+  if (!parts.length)
+    return `${(lead || "Runtime").replaceAll("_", " ")} diagnostic`;
+  const operation = parts.shift() || "check";
+  const subject = parts.join(" · ").replaceAll("_", " ");
+  return `${operation.replaceAll("_", " ")}${subject ? ` · ${subject}` : ""}`;
+}
+function eventNodeParent(event: EventLike, nodeIds: string[]) {
+  const metadata = nodeEventMetadata(event);
+  const direct =
+    event.parent_id || metadata.parent_id || event.payload?.parent_id;
+  if (typeof direct === "string" && nodeIds.includes(direct)) return direct;
+  // Blind-spot IDs encode the parent suffix; this preserves that recorded edge
+  // for older events that predate explicit node metadata.
+  const suffix = event.stage_id?.match(/\.from-(.+)$/)?.[1];
+  if (!suffix) return null;
+  return (
+    nodeIds
+      .filter(
+        (id) =>
+          id !== event.stage_id &&
+          (id.endsWith(`.${suffix}`) || id.endsWith(`:${suffix}`)),
+      )
+      .sort((a, b) => b.length - a.length)[0] || null
+  );
+}
+function moduleGraphContextIds(
+  moduleId: FactoryModuleId,
+  nodes: RuntimeNode[],
+  events: EventLike[],
+) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const latest = new Map<string, EventLike>();
+  events
+    .filter((event) => event.stage_id?.startsWith("node:"))
+    .sort((a, b) => (a.seq || 0) - (b.seq || 0))
+    .forEach((event) => latest.set(event.stage_id!, event));
+  latest.forEach((event, id) => {
+    const metadata = nodeEventMetadata(event);
+    const old = byId.get(id) || { id, label: id };
+    byId.set(id, {
+      ...old,
+      label: typeof metadata.label === "string" ? metadata.label : old.label,
+      parent:
+        typeof metadata.parent_id === "string"
+          ? metadata.parent_id
+          : old.parent,
+      kind: typeof metadata.kind === "string" ? metadata.kind : old.kind,
+      depth: typeof metadata.depth === "number" ? metadata.depth : old.depth,
+    });
+  });
+  const selected = new Set(
+    [...byId.keys()].filter((id) => moduleForNodeId(id) === moduleId),
+  );
+  const isRepairContext = (id: string) => {
+    const kind = byId.get(id)?.kind?.toLowerCase() || "";
+    return (
+      /repair|retest/.test(kind) ||
+      /(?:^|[.:])(?:repair|retest)(?:[.-]|$)/i.test(id)
+    );
+  };
+  // Keep only the cross-module nodes that form a real repair/retest chain.
+  // For example, Training can show the diagnostic parent of a model repair,
+  // while Testing can keep the training repair between a finding and retest.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [id, node] of byId) {
+      const event = latest.get(id);
+      const metadata = event ? nodeEventMetadata(event) : {};
+      const parent =
+        (typeof metadata.parent_id === "string"
+          ? metadata.parent_id
+          : undefined) ||
+        node.parent ||
+        (event
+          ? eventNodeParent(event, [...byId.keys()]) || undefined
+          : undefined);
+      if (!parent || !byId.has(parent)) continue;
+      if (selected.has(parent) && isRepairContext(id) && !selected.has(id)) {
+        selected.add(id);
+        changed = true;
+      }
+      if (selected.has(id) && isRepairContext(id) && !selected.has(parent)) {
+        selected.add(parent);
+        changed = true;
+      }
+    }
+  }
+  return selected;
+}
+function recordedDecision(
+  moduleId: FactoryModuleId,
+  result: ResultLike | null,
+  run: RunLike | null,
+) {
+  const stage = (id: string) => run?.stages.find((item) => item.id === id);
+  if (moduleId === "planning") {
+    const plan = stage("spec");
+    return plan?.detail ? `Plan record: ${plan.detail}` : null;
+  }
+  if (moduleId === "evidence") {
+    const dataset = result?.dataset;
+    if (dataset)
+      return `Evidence frozen: ${dataset.row_count ?? "?"} rows from ${dataset.source_kind || "recorded source"}.`;
+    const align = stage("align") || stage("ingest");
+    return align?.detail ? `Evidence record: ${align.detail}` : null;
+  }
+  if (moduleId === "datasets" && result?.dataset) {
+    const splits = Object.entries(result.dataset.split_counts || {})
+      .map(([name, count]) => `${name} ${count}`)
+      .join(" · ");
+    return `Dataset freeze: ${result.dataset.row_count ?? "?"} rows${splits ? ` · ${splits}` : ""}.`;
+  }
+  if (moduleId === "training")
+    return stage("train")?.detail
+      ? `Training record: ${stage("train")?.detail}`
+      : null;
+  if (moduleId === "testing" && result?.test_cards?.length) {
+    const counts = result.test_cards.reduce<Record<string, number>>(
+      (acc, card) => {
+        const key = card.status.toLowerCase();
+        acc[key] = (acc[key] || 0) + 1;
+        return acc;
+      },
+      {},
+    );
+    const summary = ["pass", "fail", "inconclusive"]
+      .filter((key) => counts[key])
+      .map(
+        (key) =>
+          `${counts[key]} ${key === "pass" ? "passed" : key === "fail" ? "failed" : "inconclusive"}`,
+      )
+      .join(" · ");
+    const failed = result.test_cards.find((card) => card.status === "fail");
+    const note = failed ? ` First failure: ${failed.name}.` : "";
+    return `${result.test_cards.length} recorded checks: ${summary}.${note}`;
+  }
+  if (moduleId === "release" && result?.release)
+    return `${result.release.decision.replaceAll("_", " ")}: ${result.release.reason}`;
+  return null;
+}
 const concurrentMode = (mode?: string) =>
   !!mode && /parallel|concurrent/i.test(mode);
 function runtimeGraphState(
   moduleId: FactoryModuleId,
   graph: NonNullable<ResultLike["runtime_graph"]>,
   events: EventLike[],
+  includeIds: Set<string> = new Set(),
 ) {
   const nodes = graph.nodes.filter(
-    (node) => moduleForNodeId(node.id) === moduleId,
+    (node) => moduleForNodeId(node.id) === moduleId || includeIds.has(node.id),
   );
   const ids = new Set(nodes.map((n) => n.id));
   const relevant = events
@@ -358,6 +609,7 @@ function RuntimeOrbitGraph({
   onSelect,
   mode,
   title,
+  followNodeId,
 }: {
   nodes: RuntimeNode[];
   edges: RuntimeEdge[];
@@ -368,9 +620,32 @@ function RuntimeOrbitGraph({
   onSelect: (id: string) => void;
   mode?: string;
   title: string;
+  followNodeId?: string | null;
 }) {
   const graphRef = useRef<HTMLDivElement>(null);
   const [availableWidth, setAvailableWidth] = useState(0);
+  const [enteringNodes, setEnteringNodes] = useState<Set<string>>(new Set());
+  const [enteringEdges, setEnteringEdges] = useState<Set<string>>(new Set());
+  const previousNodes = useRef<string | null>(null);
+  const previousEdges = useRef<string | null>(null);
+  useEffect(() => {
+    const viewport = graphRef.current;
+    if (!viewport || !followNodeId || selected) return;
+    const planet = viewport.querySelector<HTMLElement>(
+      `[data-planet-id="${CSS.escape(followNodeId)}"]`,
+    );
+    if (!planet) return;
+    const bounds = viewport.getBoundingClientRect();
+    const target = planet.getBoundingClientRect();
+    const margin = 18;
+    const delta =
+      target.bottom > bounds.bottom - margin
+        ? target.bottom - bounds.bottom + margin
+        : target.top < bounds.top + margin
+          ? target.top - bounds.top - margin
+          : 0;
+    if (delta) viewport.scrollTop += delta;
+  }, [followNodeId, selected, availableWidth]);
   useEffect(() => {
     const element = graphRef.current;
     if (!element) return;
@@ -380,6 +655,36 @@ function RuntimeOrbitGraph({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  const nodeSignature = nodes.map((node) => node.id).join("|");
+  const edgeSignature = edges
+    .map((edge) => `${edge.source}>${edge.target}`)
+    .join("|");
+  useEffect(() => {
+    const nextNodeIds = new Set(nodeSignature ? nodeSignature.split("|") : []);
+    const nextEdgeIds = new Set(edgeSignature ? edgeSignature.split("|") : []);
+    const addedNodes =
+      previousNodes.current === null
+        ? []
+        : [...nextNodeIds].filter(
+            (id) => !previousNodes.current?.split("|").includes(id),
+          );
+    const addedEdges =
+      previousEdges.current === null
+        ? []
+        : [...nextEdgeIds].filter(
+            (id) => !previousEdges.current?.split("|").includes(id),
+          );
+    previousNodes.current = nodeSignature;
+    previousEdges.current = edgeSignature;
+    if (!addedNodes.length && !addedEdges.length) return;
+    setEnteringNodes(new Set(addedNodes));
+    setEnteringEdges(new Set(addedEdges));
+    const timer = window.setTimeout(() => {
+      setEnteringNodes(new Set());
+      setEnteringEdges(new Set());
+    }, 480);
+    return () => window.clearTimeout(timer);
+  }, [nodeSignature, edgeSignature]);
   const compact = availableWidth > 0 && availableWidth < 560;
   const positions = new Map<string, { x: number; y: number }>();
   const parents = new Map<string, string[]>();
@@ -503,8 +808,10 @@ function RuntimeOrbitGraph({
             return (
               <path
                 key={`${edge.source}-${edge.target}-${i}`}
+                data-source={edge.source}
+                data-target={edge.target}
                 d={`M${a.x} ${a.y} C${a.x} ${(a.y + b.y) / 2},${b.x} ${(a.y + b.y) / 2},${b.x} ${b.y}`}
-                className={`fm-orbit-edge ${states.get(edge.source) === "succeeded" ? "traversed" : ""}`}
+                className={`fm-orbit-edge ${states.get(edge.source) === "succeeded" ? "traversed" : ""} ${states.get(edge.source) === "running" || states.get(edge.target) === "running" ? "active" : ""} ${states.get(edge.source) === "failed" || states.get(edge.target) === "failed" ? "failed" : ""} ${states.get(edge.source) === "waiting_for_input" || states.get(edge.target) === "waiting_for_input" ? "waiting" : ""} ${enteringEdges.has(`${edge.source}>${edge.target}`) ? "entering" : ""}`}
               />
             );
           })}
@@ -549,10 +856,11 @@ function RuntimeOrbitGraph({
             <button
               key={n.id}
               type="button"
+              data-planet-id={n.id}
               aria-pressed={selected === n.id}
               aria-label={`${n.label}: ${statusLabel(state)}. Select runtime node.`}
               title={`${n.label} · ${statusLabel(state)}`}
-              className={`fm-planet-node ${state} ${selected === n.id ? "selected" : ""}`}
+              className={`fm-planet-node ${state} ${selected === n.id ? "selected" : ""} ${enteringNodes.has(n.id) ? "entering" : ""}`}
               style={{
                 left: `${(p.x / canvasWidth) * 100}%`,
                 top: `${(p.y / canvasHeight) * 100}%`,
@@ -624,18 +932,52 @@ function RuntimeOrbitGraph({
   );
 }
 
+function activeNodeEventFor(events: EventLike[]) {
+  const latestNodeState = new Map<string, EventLike>();
+  events
+    .filter((event) => event.stage_id?.startsWith("node:"))
+    .sort((a, b) => (a.seq || 0) - (b.seq || 0))
+    .forEach((event) => latestNodeState.set(event.stage_id!, event));
+  return [...latestNodeState.values()]
+    .filter((event) => nodeEventState(event.type) === "running")
+    .sort((a, b) => (b.seq || 0) - (a.seq || 0))[0];
+}
+export function activeModuleId(run: RunLike | null, events: EventLike[]) {
+  const activeNode =
+    run?.status === "running" ? activeNodeEventFor(events) : null;
+  const eventModule = activeNode?.stage_id
+    ? moduleForNodeId(activeNode.stage_id)
+    : null;
+  if (eventModule) return eventModule;
+  const running = run
+    ? modules.find((module) => aggregate(run, module) === "running")
+    : undefined;
+  if (running) return running.id;
+  const waitingOrFailed = run
+    ? modules.find((module) =>
+        ["waiting", "failed"].includes(aggregate(run, module)),
+      )
+    : undefined;
+  return waitingOrFailed?.id || null;
+}
+
 export function ModuleDeck({
   run,
   onSelect,
   selected,
+  events = [],
 }: {
   run: RunLike | null;
   onSelect: (moduleId: string) => void;
   selected?: string;
+  events?: EventLike[];
 }) {
-  const activeIndex = run
-    ? modules.findIndex((m) => aggregate(run, m) === "running")
-    : -1;
+  const activeId = activeModuleId(run, events);
+  const activeNodeEvent = activeNodeEventFor(events);
+  const activeNodeModule = activeNodeEvent?.stage_id
+    ? moduleForNodeId(activeNodeEvent.stage_id)
+    : null;
+  const activeIndex = modules.findIndex((module) => module.id === activeId);
   const recovered = !!run?.retry_of;
   const reachedIndex = run
     ? modules.findIndex((m) =>
@@ -754,7 +1096,8 @@ export function ModuleDeck({
             return (
               <button
                 type="button"
-                className={`fm-module ${state} ${chosen ? "selected" : ""}`}
+                data-module-id={m.id}
+                className={`fm-module ${state} ${chosen ? "selected" : ""} ${activeNodeModule === m.id ? "active-node" : ""}`}
                 key={m.id}
                 onClick={() => onSelect(m.id)}
                 aria-pressed={chosen}
@@ -800,7 +1143,15 @@ export function ModuleDeck({
                   <span className="fm-failure-mark">Failure recorded</span>
                 )}
                 {activeIndex === index && (
-                  <span className="fm-current-label">CURRENT STAGE</span>
+                  <span className={`fm-current-label ${state}`}>
+                    {state === "waiting"
+                      ? "WAITING FOR INPUT"
+                      : state === "failed"
+                        ? "FAILED STAGE"
+                        : activeNodeEvent
+                          ? "ACTIVE NODE"
+                          : "CURRENT STAGE"}
+                  </span>
                 )}
               </button>
             );
@@ -835,12 +1186,16 @@ export function ModuleDetail({
   result,
   events,
   onClose,
+  timeline,
+  requests = [],
 }: {
   moduleId: string;
   run: RunLike | null;
   result: ResultLike | null;
   events: EventLike[];
   onClose?: () => void;
+  timeline?: ReactNode;
+  requests?: CoordinatorRequest[];
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const [motionPaused, setMotionPaused] = useState(false);
@@ -890,17 +1245,29 @@ export function ModuleDetail({
     relevant = module.stages
       .map((id) => run?.stages.find((s) => s.id === id))
       .filter((x): x is ModuleStage => !!x);
+  const recordedGraph = result?.runtime_graph;
+  const allNodeEvents = events.filter((event) =>
+    event.stage_id?.startsWith("node:"),
+  );
+  const graphContextNodeIds = moduleGraphContextIds(
+    module.id,
+    recordedGraph?.nodes || [],
+    allNodeEvents,
+  );
+  const matchingRequests = requests.filter((request) =>
+    module.stages.includes(request.stage_id),
+  );
   const scopedEvents = events.filter(
     (e) =>
       module.stages.includes(e.stage_id || "") ||
-      (e.stage_id?.startsWith("node:") &&
-        moduleForNodeId(e.stage_id) === module.id),
+      (e.stage_id?.startsWith("node:") && graphContextNodeIds.has(e.stage_id)),
   );
   const models = result?.models || [],
     cards = result?.test_cards || [],
     release = result?.release,
-    dataset = result?.dataset;
-  const recordedGraph = result?.runtime_graph;
+    dataset = result?.dataset,
+    trainingDesign = result?.training_design,
+    repairLoop = result?.repair_loop;
   const eventNodeIds = [
     ...new Set(
       scopedEvents
@@ -908,15 +1275,60 @@ export function ModuleDetail({
         .filter((id): id is string => !!id && id.startsWith("node:")),
     ),
   ];
-  const graphNodes: RuntimeNode[] = recordedGraph?.nodes?.length
-    ? recordedGraph.nodes
-    : eventNodeIds.map((id) => ({
-        id,
-        label:
-          id.split(":").at(-1)?.split(".").at(-1)?.replaceAll("_", " ") || id,
-        detail: scopedEvents.filter((e) => e.stage_id === id).at(-1)?.message,
-      }));
-  const graphEdges = recordedGraph?.edges || [];
+  const nodeEvents = scopedEvents.filter((event) =>
+    event.stage_id?.startsWith("node:"),
+  );
+  const eventNodes: RuntimeNode[] = eventNodeIds.map((id) => {
+    const last = nodeEvents.filter((event) => event.stage_id === id).at(-1)!;
+    const metadata = nodeEventMetadata(last);
+    const eventLabel = metadata.label;
+    const eventDetail = metadata.detail;
+    return {
+      id,
+      label:
+        typeof eventLabel === "string" && eventLabel.trim()
+          ? eventLabel
+          : nodeLabelFromId(id),
+      detail: typeof eventDetail === "string" ? eventDetail : last.message,
+      status: nodeEventState(last.type) || undefined,
+    };
+  });
+  const persistedNodes = recordedGraph?.nodes || [];
+  const graphNodes: RuntimeNode[] = [...persistedNodes];
+  const knownGraphNodes = new Set(graphNodes.map((node) => node.id));
+  eventNodes.forEach((node) => {
+    const index = graphNodes.findIndex((entry) => entry.id === node.id);
+    if (index < 0) graphNodes.push(node);
+    else graphNodes[index] = { ...graphNodes[index], ...node };
+    knownGraphNodes.add(node.id);
+  });
+  const graphEdges = [...(recordedGraph?.edges || [])];
+  const edgeKeys = new Set(
+    graphEdges.map((edge) => `${edge.source}\0${edge.target}`),
+  );
+  nodeEvents.forEach((event) => {
+    const metadata = nodeEventMetadata(event);
+    const parent = eventNodeParent(event, [...knownGraphNodes]);
+    const parents = Array.isArray(metadata.parent_ids)
+      ? metadata.parent_ids
+      : [];
+    const explicitParents = [metadata.parent_id, ...parents].filter(
+      (id): id is string => typeof id === "string" && knownGraphNodes.has(id),
+    );
+    const parentIds = explicitParents.length
+      ? explicitParents
+      : parent
+        ? [parent]
+        : [];
+    parentIds.forEach((source) => {
+      const target = event.stage_id!;
+      const key = `${source}\0${target}`;
+      if (!edgeKeys.has(key)) {
+        graphEdges.push({ source, target });
+        edgeKeys.add(key);
+      }
+    });
+  });
   const runtime = runtimeGraphState(
     module.id,
     {
@@ -925,6 +1337,7 @@ export function ModuleDetail({
       execution_mode: recordedGraph?.execution_mode,
     },
     scopedEvents,
+    graphContextNodeIds,
   );
   const fallbackNodes: RuntimeNode[] = module.branches.map((label, index) => ({
     id: `${module.id}:branch:${index}`,
@@ -973,6 +1386,39 @@ export function ModuleDetail({
     : orbitNodes
         .filter((n) => n.parent && orbitNodes.some((p) => p.id === n.parent))
         .map((n) => ({ source: n.parent!, target: n.id }));
+  const trainingDesignEvents = nodeEvents.filter((event) =>
+    String(nodeEventMetadata(event).kind || "").includes("training-design"),
+  );
+  const repairEvents = nodeEvents.filter((event) =>
+    /repair|retest/i.test(String(nodeEventMetadata(event).kind || "")),
+  );
+  const selectedModels = trainingDesign?.selected_model_ids || [];
+  const appliedModels = trainingDesign?.applied_model_ids || [];
+  const designModels = selectedModels.length
+    ? selectedModels
+    : appliedModels.filter((id) => id !== "frequency-baseline");
+  const designOutcome =
+    trainingDesign?.status === "completed" && selectedModels.length
+      ? "Senior selector shortlist applied; baseline retained."
+      : trainingDesign?.status === "recommendations_only"
+        ? "Recommendations only; no senior selection was applied."
+        : trainingDesign?.status === "disabled"
+          ? "AI design disabled; the registered model plan stayed unchanged."
+          : trainingDesign?.status === "unavailable"
+            ? "No shortlist was applied; the registered model plan stayed unchanged."
+            : "No candidate shortlist was applied.";
+  const repairFinding = repairLoop?.finding || null;
+  const repairRecord = repairLoop?.repair || null;
+  const retestCards = repairLoop?.retest?.test_cards || [];
+  const textField = (
+    record: Record<string, unknown> | null | undefined,
+    key: string,
+  ) => {
+    const value = record?.[key];
+    return typeof value === "string" || typeof value === "number"
+      ? String(value)
+      : "";
+  };
   return (
     <div
       className={onClose ? "fm-detail-backdrop" : "fm-detail-inline"}
@@ -1044,6 +1490,7 @@ export function ModuleDetail({
             Dependency paths · overlap only from persisted node events
           </span>
         </div>
+        {timeline}
         <div className="fm-workspace-body">
           <div
             className="fm-branch-graph has-orbit"
@@ -1055,6 +1502,9 @@ export function ModuleDetail({
             </div>
             <RuntimeOrbitGraph
               title={module.title}
+              followNodeId={
+                run?.status === "running" ? nodeEvents.at(-1)?.stage_id : null
+              }
               nodes={orbitNodes}
               edges={orbitEdges}
               states={orbitStates}
@@ -1156,6 +1606,261 @@ export function ModuleDetail({
             className="fm-workspace-inspector"
             aria-label={`${module.title} records and findings`}
           >
+            {recordedDecision(module.id, result, run) && (
+              <div className={`fm-decision-note ${state}`} role="status">
+                <span className="fm-eyebrow">RECORDED DECISION</span>
+                <p>{recordedDecision(module.id, result, run)}</p>
+              </div>
+            )}
+            {matchingRequests.length > 0 && (
+              <div className="fm-detail-section fm-project-decisions">
+                <span className="fm-eyebrow">
+                  PROJECT DECISIONS · CHECKPOINTS
+                </span>
+                <small className="fm-fineprint">
+                  Project-scoped human decisions; these remain separate from the
+                  run recording.
+                </small>
+                {matchingRequests.map((request) => {
+                  const answer = request.answer;
+                  const selectedOption = request.options?.find(
+                    (option) => option.id === answer?.option_id,
+                  );
+                  return (
+                    <article
+                      className={`fm-project-decision ${request.status}`}
+                      key={request.id}
+                    >
+                      <div>
+                        <b>{request.title}</b>
+                        <span className={`fm-request-state ${request.status}`}>
+                          {request.status === "resolved"
+                            ? "Resolved"
+                            : request.required
+                              ? "Required · awaiting decision"
+                              : "Optional · awaiting decision"}
+                        </span>
+                      </div>
+                      {request.description && <p>{request.description}</p>}
+                      {request.status === "resolved" && answer && (
+                        <p className="fm-request-answer">
+                          Decision:{" "}
+                          <strong>
+                            {selectedOption?.label ||
+                              answer.option_id ||
+                              "Recorded answer"}
+                          </strong>
+                          {answer.note ? ` · ${answer.note}` : ""}
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+            {module.id === "training" &&
+              (trainingDesign || trainingDesignEvents.length > 0) && (
+                <section
+                  className="fm-detail-section fm-design-record"
+                  aria-label="Training design decision"
+                >
+                  <span className="fm-eyebrow">
+                    TRAINING DESIGN · BOUNDED SHORTLIST
+                  </span>
+                  {trainingDesign ? (
+                    <>
+                      <b
+                        className={`fm-design-outcome ${trainingDesign.status || ""}`}
+                      >
+                        {designOutcome}
+                      </b>
+                      {designModels.length > 0 && (
+                        <p className="fm-design-models">
+                          {designModels
+                            .map(
+                              (id) =>
+                                models.find((model) => model.id === id)?.name ||
+                                id,
+                            )
+                            .join(" · ")}
+                        </p>
+                      )}
+                      {trainingDesign.rationale && (
+                        <p>{trainingDesign.rationale}</p>
+                      )}
+                      {trainingDesign.evaluation_used_for_design === false && (
+                        <small className="fm-fineprint">
+                          Evaluation rows were excluded from design decisions.
+                        </small>
+                      )}
+                      {trainingDesign.baseline_forced && (
+                        <small className="fm-fineprint">
+                          The registered frequency baseline remains in the
+                          candidate comparison.
+                        </small>
+                      )}
+                      {trainingDesign.proposals &&
+                        trainingDesign.proposals.length > 0 && (
+                          <details className="fm-design-proposals">
+                            <summary>
+                              {trainingDesign.proposals.length} reviewer
+                              recommendation
+                              {trainingDesign.proposals.length === 1 ? "" : "s"}
+                            </summary>
+                            {trainingDesign.proposals.map((proposal, index) => (
+                              <p key={index}>
+                                <b>
+                                  {(
+                                    proposal.model_ids ||
+                                    (proposal.model_id
+                                      ? [proposal.model_id]
+                                      : [])
+                                  ).join(" · ") || `Reviewer ${index + 1}`}
+                                </b>
+                                {proposal.rationale || proposal.reason
+                                  ? ` · ${proposal.rationale || proposal.reason}`
+                                  : ""}
+                              </p>
+                            ))}
+                          </details>
+                        )}
+                    </>
+                  ) : (
+                    <p>
+                      {trainingDesignEvents.map(nodeEventDetail).at(-1) ||
+                        "Training design is being recorded."}
+                    </p>
+                  )}
+                  {trainingDesignEvents.length > 0 && (
+                    <div
+                      className="fm-event-trail"
+                      aria-label="Training design event notes"
+                    >
+                      {trainingDesignEvents.slice(-5).map((event) => {
+                        const metadata = nodeEventMetadata(event);
+                        return (
+                          <div
+                            className={`fm-event ${event.type || ""}`}
+                            key={`${event.run_id}:${event.seq}`}
+                          >
+                            <b>
+                              {typeof metadata.label === "string"
+                                ? metadata.label
+                                : nodeLabelFromId(
+                                    event.stage_id || "node:train.design",
+                                  )}
+                            </b>
+                            <small>{nodeEventDetail(event)}</small>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
+            {module.id === "testing" &&
+              (repairLoop || repairEvents.length > 0) && (
+                <section
+                  className={`fm-detail-section fm-repair-record ${repairLoop?.accepted ? "accepted" : repairLoop && repairLoop.status !== "not_triggered" ? "rejected" : ""}`}
+                  aria-label="Repair decision and retest evidence"
+                >
+                  <span className="fm-eyebrow">
+                    REPAIR LOOP · INITIAL FINDING → LATER RETEST
+                  </span>
+                  {repairLoop ? (
+                    <>
+                      <b className="fm-repair-outcome">
+                        {repairLoop.accepted
+                          ? "Repair accepted"
+                          : repairLoop.status === "not_triggered"
+                            ? "No repair triggered"
+                            : "Repair not adopted"}
+                      </b>
+                      {repairFinding && (
+                        <div className="fm-repair-evidence initial">
+                          <strong>Initial measured finding</strong>
+                          <p>
+                            {textField(repairFinding, "card_id") ||
+                              textField(repairFinding, "lead") ||
+                              "Recorded diagnostic"}
+                            {textField(repairFinding, "feature")
+                              ? ` · ${textField(repairFinding, "feature")}`
+                              : ""}
+                            {typeof repairFinding.delta === "number"
+                              ? ` · delta ${repairFinding.delta.toFixed(3)}`
+                              : typeof repairFinding.value === "number"
+                                ? ` · ${textField(repairFinding, "metric")} ${repairFinding.value.toFixed(3)}`
+                                : ""}
+                          </p>
+                        </div>
+                      )}
+                      {repairRecord && (
+                        <div className="fm-repair-evidence repair">
+                          <strong>Repair attempt</strong>
+                          <p>
+                            {textField(repairRecord, "id") ||
+                              textField(repairRecord, "name") ||
+                              "Bounded repair"}
+                            {textField(repairRecord, "feature_excluded")
+                              ? ` · excluded ${textField(repairRecord, "feature_excluded")}`
+                              : ""}
+                            {typeof repairRecord.development_brier === "number"
+                              ? ` · development Brier ${repairRecord.development_brier.toFixed(3)}`
+                              : ""}
+                          </p>
+                        </div>
+                      )}
+                      {retestCards.length > 0 && (
+                        <div className="fm-repair-evidence retest">
+                          <strong>Focused retest · later evidence</strong>
+                          {retestCards.map((card) => (
+                            <p key={card.id}>
+                              <b>{card.status.toUpperCase()}</b> · {card.name} ·{" "}
+                              {card.detail}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      {repairLoop.decision_reason && (
+                        <p className="fm-repair-reason">
+                          {repairLoop.decision_reason}
+                        </p>
+                      )}
+                      {repairLoop.evaluation_used_for_repair_or_acceptance ===
+                        false && (
+                        <small className="fm-fineprint">
+                          Repair acceptance used development evidence only;
+                          evaluation was excluded.
+                        </small>
+                      )}
+                    </>
+                  ) : (
+                    <div
+                      className="fm-event-trail"
+                      aria-label="Repair and retest event notes"
+                    >
+                      {repairEvents.map((event) => {
+                        const metadata = nodeEventMetadata(event);
+                        return (
+                          <div
+                            className={`fm-event ${event.type || ""}`}
+                            key={`${event.run_id}:${event.seq}`}
+                          >
+                            <b>
+                              {typeof metadata.label === "string"
+                                ? metadata.label
+                                : nodeLabelFromId(
+                                    event.stage_id || "node:repair",
+                                  )}
+                            </b>
+                            <small>{nodeEventDetail(event)}</small>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
             <div className="fm-detail-section">
               <span className="fm-eyebrow">PERSISTED STAGE RECORDS</span>
               {relevant.length ? (
@@ -1406,8 +2111,12 @@ export function ModuleDetail({
                       >
                         <code>#{String(e.seq || 0).padStart(3, "0")}</code>
                         <span>
-                          <b>{e.stage_id?.split(":").at(-1)}</b>
-                          <small>{e.message || e.type || "Node event"}</small>
+                          <b>
+                            {typeof nodeEventMetadata(e).label === "string"
+                              ? String(nodeEventMetadata(e).label)
+                              : nodeLabelFromId(e.stage_id || "node:runtime")}
+                          </b>
+                          <small>{nodeEventDetail(e)}</small>
                         </span>
                         <time>{formatTime(e.emitted_at)}</time>
                       </div>

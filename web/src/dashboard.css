@@ -478,13 +478,19 @@
     display: block;
   }
   .project-preview-picker {
-    align-items: start;
+    align-items: center;
     margin-top: 18px;
-    flex-direction: row;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     font-size: 9px;
   }
+  .project-preview-picker label {
+    grid-column: 1 / -1;
+  }
   .project-preview-picker select {
-    max-width: 230px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
   .project-card-grid {
     grid-template-columns: 1fr;

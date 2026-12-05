@@ -72,9 +72,8 @@ test("choosing the public flood benchmark exposes bounded real-data controls", a
     page.getByLabel(/Enable live small-model investigation team/),
   ).toBeVisible();
   await expect(
-    page.getByText(/Server OPENAI_API_KEY required for live AI/),
+    page.getByText(/six worker calls and two coordinator calls/),
   ).toBeVisible();
-  await expect(page.getByText(/At most 4 calls per run/)).toBeVisible();
   await expect(
     page.getByRole("button", { name: /Review mission plan/ }),
   ).toBeEnabled();
@@ -146,10 +145,12 @@ test("unsupported local request creates a persisted required coordinator review"
     .getByRole("button", { name: "Use local recipe rules", exact: true })
     .click();
   await expect(
-    page.getByText(
-      "Intent is ambiguous. Choose a supported recipe before launch.",
-      { exact: true },
-    ),
+    page
+      .locator("#project-requests")
+      .getByText(
+        "Intent is ambiguous. Choose a supported recipe before launch.",
+        { exact: true },
+      ),
   ).toBeVisible();
   await expect(page.locator(".coordinator-card.is-pending")).toContainText(
     "Review coordinator information needs",
@@ -234,7 +235,7 @@ test("opt-in public benchmark yields real geographic outputs and survives reload
     graph.getByRole("button", { name: /frequency baseline: Complete/i }),
   ).toBeVisible();
   await expect(
-    graph.getByRole("button", { name: /selection: Complete/i }),
+    graph.getByRole("button", { name: /Select candidate: Complete/i }),
   ).toBeVisible();
   await expect(graph).toContainText("Observed concurrent execution");
   const projectUrl = page.url();
